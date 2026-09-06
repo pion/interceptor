@@ -34,6 +34,22 @@ func (a Attributes) Set(key any, val any) {
 	a[key] = val
 }
 
+// SetRTPHeader stores a header for GetRTPHeader(nil). The next lookup with
+// packet bytes parses those bytes. A nil header clears the cache.
+// Calling SetRTPHeader on nil attributes is safe.
+func (a Attributes) SetRTPHeader(header *rtp.Header) {
+	if a == nil {
+		return
+	}
+	if header == nil {
+		delete(a, rtpHeaderKey)
+
+		return
+	}
+
+	a[rtpHeaderKey] = header
+}
+
 // cachedRTPHeader is a header parsed from its own copy of the header bytes,
 // so it stays valid after the packet buffer is reused.
 type cachedRTPHeader struct {
@@ -48,12 +64,17 @@ type cachedRTPHeader struct {
 // The returned header does not reference raw, and must not be modified.
 func (a Attributes) GetRTPHeader(raw []byte) (*rtp.Header, error) {
 	if val, ok := a[rtpHeaderKey]; ok {
-		cached, ok := val.(*cachedRTPHeader)
-		if !ok {
+		switch cached := val.(type) {
+		case *cachedRTPHeader:
+			if raw == nil || bytes.HasPrefix(raw, cached.raw) {
+				return &cached.header, nil
+			}
+		case *rtp.Header:
+			if raw == nil {
+				return cached, nil
+			}
+		default:
 			return nil, errInvalidType
-		}
-		if raw == nil || bytes.HasPrefix(raw, cached.raw) {
-			return &cached.header, nil
 		}
 	}
 
