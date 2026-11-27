@@ -7,6 +7,7 @@ package jitterbuffer
 
 import (
 	"errors"
+	"time"
 
 	"github.com/pion/interceptor/internal/rtpbuffer"
 	"github.com/pion/rtp"
@@ -42,6 +43,8 @@ const (
 	BufferUnderflow = "underflow"
 	// BufferOverflow is emitted when the buffer has exceeded its limit.
 	BufferOverflow = "overflow"
+	// BitrateChange is emitted when SetTargetBitrate changes the target bitrate.
+	BitrateChange = "bitrateChange"
 )
 
 func (jbs State) String() string {
@@ -79,9 +82,17 @@ type JitterBuffer struct {
 	expectedSequence uint16
 	playoutHead      uint16
 	playoutReady     bool
-	state            State
-	stats            Stats
-	listeners        map[Event][]EventListener
+	// overflowing is set while drain is held up by a full playback buffer,
+	// with the packet at expectedSequence still waiting in the reorder buffer.
+	overflowing    bool
+	state          State
+	stats          Stats
+	listeners      map[Event][]EventListener
+	dynamicCfg     *DynamicLengthConfig
+	bitrate        int
+	targetDuration time.Duration
+	clockRate      uint32
+	dynamic        *dynamicLength
 }
 
 // Stats Track interesting statistics for the life of this JitterBuffer
@@ -90,12 +101,31 @@ type JitterBuffer struct {
 //	without its predecessor being present
 //
 // underflowCount will provide the count of attempts to Pop an empty buffer
+// skippedCount will provide the number of missing packets skipped at playout.
 // overflowCount will track the number of times the jitter buffer exceeds its limit.
+// bitrateChangeCount will provide the number of times the target bitrate changed.
 type Stats struct {
-	outOfOrderCount uint32
-	underflowCount  uint32
-	overflowCount   uint32
+	outOfOrderCount    uint32
+	underflowCount     uint32
+	overflowCount      uint32
+	skippedCount       uint32
+	bitrateChangeCount uint32
 }
+
+// OutOfOrderCount returns how many packets were pushed without their predecessor present.
+func (s Stats) OutOfOrderCount() uint32 { return s.outOfOrderCount }
+
+// UnderflowCount returns how many pops found no packet to return.
+func (s Stats) UnderflowCount() uint32 { return s.underflowCount }
+
+// OverflowCount returns how many times the buffer exceeded its size.
+func (s Stats) OverflowCount() uint32 { return s.overflowCount }
+
+// SkippedCount returns how many missing packets were skipped at playout.
+func (s Stats) SkippedCount() uint32 { return s.skippedCount }
+
+// BitrateChangeCount returns how many times SetTargetBitrate changed the target bitrate.
+func (s Stats) BitrateChangeCount() uint32 { return s.bitrateChangeCount }
 
 var (
 	// ErrInvalidOperation may be returned if a Pop or Find operation is performed on an playback buffer.
@@ -108,7 +138,7 @@ var (
 func New(opts ...Option) *JitterBuffer {
 	jb := &JitterBuffer{
 		state:         Buffering,
-		stats:         Stats{0, 0, 0},
+		stats:         Stats{},
 		minStartCount: 50,
 		overflowLen:   1024,
 		listeners:     make(map[Event][]EventListener),
@@ -119,6 +149,10 @@ func New(opts ...Option) *JitterBuffer {
 	}
 
 	jb.minStartCount = min(jb.minStartCount, jb.overflowLen)
+	if jb.dynamicCfg != nil {
+		jb.dynamic = newDynamicLength(*jb.dynamicCfg, jb.targetDuration, jb.clockRate, jb.minStartCount, jb.overflowLen)
+		jb.minStartCount = jb.dynamic.target(jb.bitrate)
+	}
 
 	if jb.copyPackets {
 		jb.packetFactory = rtpbuffer.NewPacketFactoryCopy()
@@ -197,6 +231,51 @@ func (jb *JitterBuffer) PlayoutHead() uint16 {
 	return jb.playoutHead
 }
 
+// State returns whether the buffer is Buffering or Emitting.
+func (jb *JitterBuffer) State() State {
+	return jb.state
+}
+
+// Length returns the number of packets ready for playout.
+func (jb *JitterBuffer) Length() uint16 {
+	return jb.playbackBuffer.Length()
+}
+
+// TargetLength returns the number of packets the buffer must hold before it
+// starts Emitting. In dynamic mode it changes over time (see WithDynamicLength).
+func (jb *JitterBuffer) TargetLength() uint16 {
+	return jb.minStartCount
+}
+
+// Stats returns a snapshot of the buffer's statistics.
+func (jb *JitterBuffer) Stats() Stats {
+	return jb.stats
+}
+
+// TargetBitrate returns the target bitrate in bits per second; <= 0 means unknown.
+func (jb *JitterBuffer) TargetBitrate() int {
+	return jb.bitrate
+}
+
+// SetTargetBitrate sets the bitrate in bits per second that sizes a dynamic
+// buffer (see WithDynamicLength); <= 0 means unknown. Call it when the stream's
+// bitrate changes, such as a switch between simulcast or SVC layers. The target
+// length is updated at once but playout is never interrupted: a longer target
+// only takes effect when the buffer next refills after an underflow. A change
+// emits BitrateChange. It does not enable dynamic mode.
+func (jb *JitterBuffer) SetTargetBitrate(bps int) {
+	if bps == jb.bitrate {
+		return
+	}
+	jb.bitrate = bps
+	jb.stats.bitrateChangeCount++
+	if jb.dynamic != nil {
+		jb.minStartCount = jb.dynamic.target(jb.bitrate)
+	}
+	jb.emit(BitrateChange)
+	jb.updateState()
+}
+
 // SetPlayoutHead allows you to manually specify the packet you wish to pop next
 // If you have encountered a packet that hasn't resolved you can skip it.
 func (jb *JitterBuffer) SetPlayoutHead(playoutHead uint16) {
@@ -221,6 +300,9 @@ func (jb *JitterBuffer) Push(packet *rtp.Packet) {
 	rPacket, err := jb.packetFactory.NewPacket(&packet.Header, packet.Payload, 0, 0)
 	if err != nil {
 		return
+	}
+	if jb.dynamic != nil {
+		jb.dynamic.observe(packet)
 	}
 
 	// Without copying, the RetainablePacket references the caller's header and
@@ -253,6 +335,16 @@ func (jb *JitterBuffer) emit(event Event) {
 }
 
 func (jb *JitterBuffer) updateState() {
+	if jb.dynamic != nil {
+		jb.minStartCount = jb.dynamic.target(jb.bitrate)
+	}
+	if jb.dynamic != nil && jb.state == Buffering {
+		for jb.playbackBuffer.Length() < jb.minStartCount && jb.bufferedSpan() >= jb.minStartCount {
+			if !jb.skipGap() {
+				break
+			}
+		}
+	}
 	// For now, we only look at the number of packets captured in the play buffer
 	if jb.playbackBuffer.Length() >= jb.minStartCount && jb.state == Buffering {
 		jb.state = Emitting
@@ -307,17 +399,27 @@ func (jb *JitterBuffer) popRetainable() (*rtpbuffer.RetainablePacket, error) {
 	if jb.state != Emitting {
 		return nil, ErrPopWhileBuffering
 	}
+	if jb.dynamic != nil && jb.playbackBuffer.Empty() {
+		jb.skipGap()
+	}
 	packet := jb.playbackBuffer.Pop()
 	if packet == nil {
-		jb.stats.underflowCount++
-		jb.emit(BufferUnderflow)
+		jb.underflow()
 
 		return nil, ErrNotFound
 	}
 	jb.playoutHead = packet.Header().SequenceNumber + 1
-	jb.updateState()
+	jb.afterPop()
 
 	return packet, nil
+}
+
+// afterPop moves packets held up by an overflow into the space a pop freed.
+func (jb *JitterBuffer) afterPop() {
+	if jb.overflowing {
+		jb.drain()
+	}
+	jb.updateState()
 }
 
 // PopAtSequence will pop an RTP packet from the jitter buffer at the specified Sequence.
@@ -327,13 +429,12 @@ func (jb *JitterBuffer) PopAtSequence(sq uint16) (*rtp.Packet, error) {
 	}
 	packet := jb.playbackBuffer.PopAt(sq)
 	if packet == nil {
-		jb.stats.underflowCount++
-		jb.emit(BufferUnderflow)
+		jb.underflow()
 
 		return nil, ErrNotFound
 	}
 	jb.playoutHead = sq + 1
-	jb.updateState()
+	jb.afterPop()
 
 	return jb.takePacket(packet), nil
 }
@@ -389,6 +490,9 @@ func (jb *JitterBuffer) RemoveAtSequence(sq uint16) (*rtp.Packet, error) {
 			}
 			queued.Release()
 		}
+		if jb.overflowing {
+			jb.drain()
+		}
 	}
 
 	// The next packet to pop is the queue head, or the next one drain will
@@ -414,13 +518,12 @@ func (jb *JitterBuffer) PopAtTimestamp(ts uint32) (*rtp.Packet, error) {
 	}
 	packet := jb.playbackBuffer.PopAtTimestamp(ts)
 	if packet == nil {
-		jb.stats.underflowCount++
-		jb.emit(BufferUnderflow)
+		jb.underflow()
 
 		return nil, ErrNotFound
 	}
 	jb.playoutHead = packet.Header().SequenceNumber + 1
-	jb.updateState()
+	jb.afterPop()
 
 	return jb.takePacket(packet), nil
 }
@@ -453,19 +556,84 @@ func (jb *JitterBuffer) view(rPacket *rtpbuffer.RetainablePacket) *rtp.Packet {
 	return pkt
 }
 
+func (jb *JitterBuffer) underflow() {
+	jb.stats.underflowCount++
+	if jb.dynamic != nil && jb.playbackBuffer.Empty() {
+		jb.dynamic.onUnderflow()
+		jb.minStartCount = jb.dynamic.target(jb.bitrate)
+		jb.state = Buffering
+	}
+	jb.emit(BufferUnderflow)
+}
+
+// bufferedSpan is the number of sequence numbers from the playout head to the
+// newest packet, or 0 if that span is empty or ambiguous.
+func (jb *JitterBuffer) bufferedSpan() uint16 {
+	span := jb.reorderBuffer.HighestAdded() - jb.playoutHead + 1
+	if !jb.reorderBuffer.Started() || span >= rtpbuffer.Uint16SizeHalf {
+		return 0
+	}
+
+	return span
+}
+
+// skipGap moves playout past a missing packet to the next buffered one,
+// reporting whether it did.
+func (jb *JitterBuffer) skipGap() bool {
+	// A buffered packet at expectedSequence is waiting for room, not missing.
+	if !jb.reorderBuffer.Started() || jb.reorderBuffer.Peek(jb.expectedSequence) != nil {
+		return false
+	}
+	highest := jb.reorderBuffer.HighestAdded()
+	gap := highest - jb.expectedSequence
+	if gap == 0 || gap >= rtpbuffer.Uint16SizeHalf {
+		return false
+	}
+	start := jb.expectedSequence + 1
+	if gap >= jb.overflowLen {
+		start = highest - jb.overflowLen + 1
+	}
+	for seq := start; seq != highest+1; seq++ {
+		if jb.reorderBuffer.Peek(seq) == nil {
+			continue
+		}
+		jb.stats.skippedCount += uint32(seq - jb.expectedSequence)
+		jb.expectedSequence = seq
+		jb.dynamic.breakTimestamps()
+		if jb.playbackBuffer.Empty() {
+			jb.playoutHead = seq
+		}
+		jb.drain()
+
+		return true
+	}
+
+	return false
+}
+
 // Move the packets into the playback buffer as long as they are in order.
+// A packet that does not fit stays in the reorder buffer for the next drain,
+// and each overflow is counted once however many drains it holds up.
 func (jb *JitterBuffer) drain() {
 	for range jb.overflowLen {
 		rPacket := jb.reorderBuffer.Get(jb.expectedSequence)
 		if rPacket == nil {
+			jb.overflowing = false
+
 			break
 		}
 		if !jb.playbackBuffer.Push(rPacket) {
 			rPacket.Release()
-			jb.stats.overflowCount++
-			jb.emit(BufferOverflow)
+			if !jb.overflowing {
+				jb.overflowing = true
+				jb.stats.overflowCount++
+				jb.emit(BufferOverflow)
+			}
 
 			break
+		}
+		if jb.dynamic != nil {
+			jb.dynamic.observeTimestamp(rPacket.Header().Timestamp)
 		}
 		jb.expectedSequence++
 	}
@@ -476,6 +644,7 @@ func (jb *JitterBuffer) drain() {
 func (jb *JitterBuffer) Clear(resetState bool) {
 	jb.reorderBuffer.Clear()
 	jb.playbackBuffer.Clear()
+	jb.overflowing = false
 
 	if resetState {
 		jb.lastSequence = 0
@@ -483,6 +652,10 @@ func (jb *JitterBuffer) Clear(resetState bool) {
 		jb.playoutHead = 0
 		jb.playoutReady = false
 		jb.state = Buffering
-		jb.stats = Stats{0, 0, 0}
+		jb.stats = Stats{}
+		if jb.dynamic != nil {
+			jb.dynamic.reset()
+			jb.minStartCount = jb.dynamic.target(jb.bitrate)
+		}
 	}
 }

@@ -4,6 +4,7 @@
 package jitterbuffer
 
 import (
+	"github.com/pion/interceptor"
 	"github.com/pion/logging"
 )
 
@@ -32,6 +33,24 @@ func WithLoggerFactory(loggerFactory logging.LoggerFactory) ReceiverInterceptorO
 func WithBufferOptions(opts ...Option) ReceiverInterceptorOption {
 	return func(d *ReceiverInterceptor) error {
 		d.bufferOptions = append(d.bufferOptions, opts...)
+
+		return nil
+	}
+}
+
+// WithTargetBitrate sizes each remote stream's buffer from its own bitrate.
+// register is called once per stream as it is bound, with a set function that
+// calls SetTargetBitrate on that stream's buffer. Keep set and call it whenever
+// the stream's bitrate changes, for example when the network moves the
+// subscription to another simulcast or SVC layer. set is safe to call from any
+// goroutine, including within register, and does nothing once the stream is
+// unbound.
+//
+// The buffers use dynamic mode (see WithDynamicLength), with the default
+// configuration unless WithBufferOptions sets one.
+func WithTargetBitrate(register func(info *interceptor.StreamInfo, set func(bps int))) ReceiverInterceptorOption {
+	return func(d *ReceiverInterceptor) error {
+		d.registerBitrate = register
 
 		return nil
 	}
