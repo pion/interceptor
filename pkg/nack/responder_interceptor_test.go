@@ -667,7 +667,7 @@ func TestResponderInterceptor_PendingRTT(t *testing.T) {
 		{SSRC: 1, LastSenderReport: ntp.ToNTP32(now.Add(-time.Second)), Delay: 5 << 13},
 	})
 	nack := &rtcp.TransportLayerNack{MediaSSRC: 1, Nacks: []rtcp.NackPair{{PacketID: 1}}}
-	request := func() { responder.resendPackets(nack, nil) }
+	request := func() { responder.resendPackets(nack) }
 	request()
 	require.Equal(t, 1, writes, "the first retry need not wait for an RTT")
 	now = now.Add(time.Second)
