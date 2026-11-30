@@ -729,6 +729,49 @@ func TestResponderInterceptor_TargetBitrate(t *testing.T) {
 	require.EqualValues(t, 3, admitted.Load(), "concurrent requests cannot overspend the shared budget")
 }
 
+// Without RTX, a retransmission keeps the original packet's padding, so the
+// padding must be charged against the retransmission budget.
+func TestResponderInterceptor_TargetBitrateCountsPadding(t *testing.T) {
+	factory, err := NewResponderInterceptor()
+	require.NoError(t, err)
+	instance, err := factory.NewInterceptor("")
+	require.NoError(t, err)
+	responder, ok := instance.(*ResponderInterceptor)
+	require.True(t, ok)
+	t.Cleanup(func() { require.NoError(t, responder.Close()) })
+	now := time.Unix(1700000000, 0)
+	responder.now = func() time.Time { return now }
+
+	var resent []*rtp.Header
+	writer := responder.BindLocalStream(&interceptor.StreamInfo{
+		SSRC: 1, RTCPFeedback: []interceptor.RTCPFeedback{{Type: "nack"}},
+	}, interceptor.RTPWriterFunc(func(header *rtp.Header, _ []byte, _ interceptor.Attributes) (int, error) {
+		clone := header.Clone()
+		resent = append(resent, &clone)
+
+		return 0, nil
+	}))
+	for seq := range uint16(10) {
+		_, err = writer.Write(&rtp.Header{
+			SSRC: 1, SequenceNumber: seq, Padding: true, PaddingSize: 255,
+		}, nil, nil)
+		require.NoError(t, err)
+	}
+	resent = nil
+
+	// At 16 kbps the budget for the 500ms window is 1000 bytes. Each
+	// padding-only packet is 12+255 = 267 bytes, so 3 of them fit (801
+	// bytes). If only the 12 byte header was counted, all 10 would fit.
+	responder.resendPackets(&rtcp.TransportLayerNack{
+		MediaSSRC: 1, Nacks: []rtcp.NackPair{{PacketID: 0, LostPackets: 0x1FF}},
+	}, func() int { return 16000 })
+
+	require.Len(t, resent, 3)
+	for _, header := range resent {
+		assert.Equal(t, uint8(255), header.PaddingSize, "padding is retransmitted without RTX")
+	}
+}
+
 func TestRetransmissionRate_StartupBurst(t *testing.T) {
 	for _, tc := range []struct{ bitrate, admitted int }{{0, 1}, {8000, 1}, {192000, 10}} {
 		var rate retransmissionRate

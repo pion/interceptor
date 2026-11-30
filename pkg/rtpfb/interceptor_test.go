@@ -385,3 +385,108 @@ func TestReceiverReportBeforeFirstAcknowledgement(t *testing.T) {
 	assert.Equal(t, uint16(17), report.PacketReports[0].RTPSequenceNumber)
 	assert.True(t, report.PacketReports[0].Arrived)
 }
+
+func TestPaddingCountedInPacketSize(t *testing.T) {
+	const twccExtID = 3
+
+	ccfbFeedback := func() rtcp.Packet {
+		return &rtcp.CCFeedbackReport{
+			SenderSSRC: 456,
+			ReportBlocks: []rtcp.CCFeedbackReportBlock{{
+				MediaSSRC: 123, BeginSequence: 17,
+				MetricBlocks: []rtcp.CCFeedbackMetricBlock{{Received: true, ArrivalTimeOffset: 0}},
+			}},
+		}
+	}
+	twccFeedback := func() rtcp.Packet {
+		pkt := &rtcp.TransportLayerCC{
+			SenderSSRC:         456,
+			MediaSSRC:          123,
+			BaseSequenceNumber: 0,
+			PacketStatusCount:  1,
+			PacketChunks: []rtcp.PacketStatusChunk{
+				&rtcp.RunLengthChunk{
+					PacketStatusSymbol: rtcp.TypeTCCPacketReceivedSmallDelta,
+					RunLength:          1,
+				},
+			},
+			RecvDeltas: []*rtcp.RecvDelta{
+				{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 0},
+			},
+		}
+		pkt.Header = rtcp.Header{
+			Padding: true,
+			Count:   rtcp.FormatTCC,
+			Type:    rtcp.TypeTransportSpecificFeedback,
+			Length:  uint16(pkt.MarshalSize()/4 - 1), //nolint:gosec
+		}
+
+		return pkt
+	}
+
+	for _, tc := range []struct {
+		name     string
+		info     *interceptor.StreamInfo
+		withTWCC bool
+		feedback func() rtcp.Packet
+	}{
+		{
+			name:     "ccfb",
+			info:     &interceptor.StreamInfo{},
+			feedback: ccfbFeedback,
+		},
+		{
+			name: "twcc",
+			info: &interceptor.StreamInfo{
+				RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: transportCCURI, ID: twccExtID}},
+			},
+			withTWCC: true,
+			feedback: twccFeedback,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory, err := NewInterceptor()
+			require.NoError(t, err)
+			feedback, err := factory.NewInterceptor("test")
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, feedback.Close()) })
+
+			writer := feedback.BindLocalStream(tc.info, interceptor.RTPWriterFunc(func(
+				header *rtp.Header, payload []byte, _ interceptor.Attributes,
+			) (int, error) {
+				return header.MarshalSize() + len(payload) + int(header.PaddingSize), nil
+			}))
+
+			hdr := &rtp.Header{
+				Version:        2,
+				Padding:        true,
+				PaddingSize:    255,
+				SSRC:           123,
+				SequenceNumber: 17,
+			}
+			if tc.withTWCC {
+				ext, extErr := (&rtp.TransportCCExtension{TransportSequence: 0}).Marshal()
+				require.NoError(t, extErr)
+				require.NoError(t, hdr.SetExtension(twccExtID, ext))
+			}
+			_, err = writer.Write(hdr, nil, nil)
+			require.NoError(t, err)
+
+			wire, err := tc.feedback().Marshal()
+			require.NoError(t, err)
+			reader := feedback.BindRTCPReader(interceptor.RTCPReaderFunc(func(
+				buffer []byte, attributes interceptor.Attributes,
+			) (int, interceptor.Attributes, error) {
+				return copy(buffer, wire), attributes, nil
+			}))
+			_, attributes, err := reader.Read(make([]byte, 1500), nil)
+			require.NoError(t, err)
+
+			report, ok := attributes.Get(CCFBAttributesKey).(Report)
+			require.True(t, ok)
+			require.Len(t, report.PacketReports, 1)
+			assert.True(t, report.PacketReports[0].Arrived)
+			assert.Equal(t, hdr.MarshalSize()+255, report.PacketReports[0].Size)
+		})
+	}
+}

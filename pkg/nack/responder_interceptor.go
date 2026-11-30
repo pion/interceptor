@@ -212,7 +212,8 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack, targ
 
 					return true
 				}
-				if targetBitrate != nil && !n.rate.allow(n.now(), packet.Header().MarshalSize()+len(packet.Payload()), targetBitrate()) {
+				size := packet.Header().MarshalSize() + len(packet.Payload()) + int(packet.Header().PaddingSize)
+				if targetBitrate != nil && !n.rate.allow(n.now(), size, targetBitrate()) {
 					packet.EndResend(n.now(), false)
 					packet.Release()
 					limited = true
