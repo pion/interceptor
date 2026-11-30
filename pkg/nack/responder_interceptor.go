@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
-	"github.com/pion/interceptor/internal/cc"
 	"github.com/pion/interceptor/internal/ntp"
 	"github.com/pion/interceptor/internal/rtpbuffer"
 	"github.com/pion/interceptor/internal/validation"
@@ -111,8 +110,7 @@ func (n *ResponderInterceptor) BindRTCPReader(reader interceptor.RTCPReader) int
 				continue
 			}
 
-			targetBitrate, _ := attr.Get(cc.TargetBitrateKey{}).(func() int)
-			go n.resendPackets(nack, targetBitrate)
+			go n.resendPackets(nack)
 		}
 
 		return i, attr, err
@@ -189,7 +187,7 @@ func (n *ResponderInterceptor) Close() error {
 	return nil
 }
 
-func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack, targetBitrate func() int) {
+func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack) {
 	n.streamsMu.Lock()
 	stream, ok := n.streams[nack.MediaSSRC]
 	n.streamsMu.Unlock()
@@ -211,13 +209,6 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack, targ
 					packet.Release()
 
 					return true
-				}
-				if targetBitrate != nil && !n.rate.allow(n.now(), packet.Header().MarshalSize()+len(packet.Payload()), targetBitrate()) {
-					packet.EndResend(n.now(), false)
-					packet.Release()
-					limited = true
-
-					return false
 				}
 				n.resendPacket(stream, packet)
 			}
