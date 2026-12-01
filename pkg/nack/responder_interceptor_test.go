@@ -621,22 +621,6 @@ func TestResponderInterceptor_NoDeadlockWithReentrantRTPWriter(t *testing.T) {
 	}
 }
 
-func TestRetransmissionRate_StartupBurst(t *testing.T) {
-	for _, tc := range []struct{ bitrate, admitted int }{{0, 1}, {8000, 1}, {192000, 10}} {
-		var rate retransmissionRate
-		for _, elapsed := range []time.Duration{0, time.Second} {
-			now := time.Unix(1700000000, 0).Add(elapsed)
-			admitted := 0
-			for range 1000 {
-				if rate.allow(now, 1200, tc.bitrate) {
-					admitted++
-				}
-			}
-			require.Equal(t, tc.admitted, admitted, "target=%d, elapsed=%s", tc.bitrate, elapsed)
-		}
-	}
-}
-
 func TestResponderInterceptor_PendingRTT(t *testing.T) {
 	factory, err := NewResponderInterceptor()
 	require.NoError(t, err)

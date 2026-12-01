@@ -4,7 +4,6 @@
 package nack
 
 import (
-	"math"
 	"sync"
 	"time"
 
@@ -63,7 +62,6 @@ type ResponderInterceptor struct {
 	loggerFactory logging.LoggerFactory
 	packetFactory rtpbuffer.PacketFactory
 	now           func() time.Time
-	rate          retransmissionRate
 
 	streams   map[uint32]*localStream
 	streamsMu sync.Mutex
@@ -196,7 +194,6 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack) {
 	}
 
 	for i := range nack.Nacks {
-		limited := false
 		nack.Nacks[i].Range(func(seq uint16) bool {
 			// save the packet under the buffer lock
 			stream.rtpBufferMutex.Lock()
@@ -215,9 +212,6 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack) {
 
 			return true
 		})
-		if limited {
-			return
-		}
 	}
 }
 
@@ -247,55 +241,4 @@ func (n *ResponderInterceptor) updateRTT(reports []rtcp.ReceptionReport) {
 			stream.rtpBufferMutex.Unlock()
 		}
 	}
-}
-
-// Match libwebrtc's transport retransmission window (kRetransmitWindowSizeMs).
-const retransmissionWindow = 500
-
-type retransmissionRate struct {
-	sync.Mutex
-	start   time.Time
-	first   int64
-	last    int64
-	bytes   int64
-	samples int64
-	buckets [retransmissionWindow]struct{ bytes, samples int64 }
-}
-
-func (r *retransmissionRate) allow(now time.Time, size, targetBitrate int) bool {
-	r.Lock()
-	defer r.Unlock()
-	if r.start.IsZero() {
-		r.start = now
-	}
-	elapsed := max(now.Sub(r.start).Milliseconds(), r.last)
-	for tick := r.last + 1; tick <= min(elapsed, r.last+retransmissionWindow); tick++ {
-		bucket := &r.buckets[tick%retransmissionWindow]
-		r.bytes -= bucket.bytes
-		r.samples -= bucket.samples
-		bucket.bytes, bucket.samples = 0, 0
-	}
-	r.last = elapsed
-	// Bound startup bursts while allowing one packet at low rates.
-	budget := float64(max(targetBitrate, 0)) * retransmissionWindow / 8000
-	window := min(elapsed-r.first+1, retransmissionWindow)
-	switch {
-	case r.samples == 0:
-		r.first = elapsed
-	case float64(r.bytes)+float64(size) > budget:
-		return false
-	case window > 1 && (r.samples > 1 || window == retransmissionWindow):
-		rate := math.Round(float64(r.bytes) * 8000 / float64(window))
-		addition := int64(size) * 8000 / retransmissionWindow
-		if rate+float64(addition) > float64(max(targetBitrate, 0)) {
-			return false
-		}
-	}
-	bucket := &r.buckets[elapsed%retransmissionWindow]
-	bucket.bytes += int64(size)
-	bucket.samples++
-	r.bytes += int64(size)
-	r.samples++
-
-	return true
 }
