@@ -693,3 +693,131 @@ func TestResponderInterceptor_PendingRTT(t *testing.T) {
 	require.Equal(t, 3, writes, "dropped retries do not start another RTT interval")
 	pending.Release(true)
 }
+
+func newTestResponder(t *testing.T, opts ...ResponderOption) (*ResponderInterceptor, *time.Time) {
+	t.Helper()
+	factory, err := NewResponderInterceptor(opts...)
+	require.NoError(t, err)
+	instance, err := factory.NewInterceptor("")
+	require.NoError(t, err)
+	responder, ok := instance.(*ResponderInterceptor)
+	require.True(t, ok)
+	t.Cleanup(func() { require.NoError(t, responder.Close()) })
+	now := time.Unix(1700000000, 0)
+	responder.now = func() time.Time { return now }
+
+	return responder, &now
+}
+
+// bindResends binds a stream and returns a function that writes media packets
+// and one that returns the retransmissions written so far.
+func bindResends(
+	t *testing.T, responder *ResponderInterceptor, info *interceptor.StreamInfo,
+) (func(seq uint16), func() []rtp.Packet) {
+	t.Helper()
+	var resent []rtp.Packet
+	writer := responder.BindLocalStream(info, interceptor.RTPWriterFunc(
+		func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
+			if _, ok := attributes[rtpbuffer.ResendKey{}]; ok {
+				resent = append(resent, rtp.Packet{Header: header.Clone(), Payload: append([]byte{}, payload...)})
+			}
+
+			return 0, nil
+		},
+	))
+	write := func(seq uint16) {
+		_, err := writer.Write(&rtp.Header{SSRC: info.SSRC, SequenceNumber: seq, PayloadType: 96}, []byte{1, 2}, nil)
+		require.NoError(t, err)
+	}
+
+	return write, func() []rtp.Packet { return resent }
+}
+
+func nackSeq(responder *ResponderInterceptor, ssrc uint32, seq uint16) {
+	responder.resendPackets(&rtcp.TransportLayerNack{MediaSSRC: ssrc, Nacks: []rtcp.NackPair{{PacketID: seq}}})
+}
+
+func rtxStreamInfo(ssrc, rtxSSRC uint32) *interceptor.StreamInfo {
+	return &interceptor.StreamInfo{
+		SSRC:                      ssrc,
+		SSRCRetransmission:        rtxSSRC,
+		PayloadTypeRetransmission: 97,
+		RTCPFeedback:              []interceptor.RTCPFeedback{{Type: "nack"}},
+	}
+}
+
+// SRTP derives the rollover counter of the RTX stream from the sequence
+// numbers it encrypts, so RTX sequence numbers must be drawn per retransmission.
+// Numbers drawn per stored packet skip ahead between losses and repeat when a
+// packet is resent, which reuses the SRTP nonce.
+func TestResponderInterceptor_RTXSequenceNumberPerSend(t *testing.T) {
+	responder, now := newTestResponder(t)
+	write, resent := bindResends(t, responder, rtxStreamInfo(1, 2))
+
+	write(0)
+	nackSeq(responder, 1, 0)
+	for seq := 1; seq <= 1<<16; seq++ {
+		write(uint16(seq)) //nolint:gosec // wraps to store sequence number 0 again
+	}
+	nackSeq(responder, 1, 0)
+	*now = now.Add(time.Second)
+	nackSeq(responder, 1, 0)
+
+	packets := resent()
+	require.Len(t, packets, 3)
+	for i, packet := range packets {
+		assert.Equal(t, uint32(2), packet.SSRC)
+		assert.Equal(t, uint8(97), packet.PayloadType)
+		assert.Equal(t, []byte{0, 0, 1, 2}, packet.Payload)
+		assert.Equal(t, packets[0].SequenceNumber+uint16(i), packet.SequenceNumber) //nolint:gosec // i < 3
+	}
+}
+
+func TestResponderInterceptor_RTXSequenceNumberPerStream(t *testing.T) {
+	responder, _ := newTestResponder(t)
+	writeA, resentA := bindResends(t, responder, rtxStreamInfo(1, 2))
+	writeB, resentB := bindResends(t, responder, rtxStreamInfo(3, 4))
+
+	writeA(1)
+	for seq := range uint16(100) {
+		writeB(seq)
+	}
+	writeA(2)
+	nackSeq(responder, 1, 1)
+	nackSeq(responder, 3, 50)
+	nackSeq(responder, 1, 2)
+
+	require.Len(t, resentA(), 2)
+	require.Len(t, resentB(), 1)
+	assert.Equal(t, uint32(4), resentB()[0].SSRC)
+	assert.Equal(t, resentA()[0].SequenceNumber+1, resentA()[1].SequenceNumber)
+}
+
+func TestResponderInterceptor_RTXSequenceNumberAfterRebind(t *testing.T) {
+	responder, _ := newTestResponder(t)
+	info := rtxStreamInfo(1, 2)
+	write, resent := bindResends(t, responder, info)
+	write(1)
+	nackSeq(responder, 1, 1)
+	responder.UnbindLocalStream(info)
+
+	write, resentAfterRebind := bindResends(t, responder, info)
+	write(1)
+	nackSeq(responder, 1, 1)
+
+	require.Len(t, resent(), 1)
+	require.Len(t, resentAfterRebind(), 1)
+	assert.Equal(t, resent()[0].SequenceNumber+1, resentAfterRebind()[0].SequenceNumber)
+}
+
+func TestResponderInterceptor_RTXDisableCopy(t *testing.T) {
+	responder, _ := newTestResponder(t, DisableCopy())
+	write, resent := bindResends(t, responder, rtxStreamInfo(1, 2))
+	write(5)
+	nackSeq(responder, 1, 5)
+
+	require.Len(t, resent(), 1)
+	assert.Equal(t, uint32(1), resent()[0].SSRC)
+	assert.Equal(t, uint16(5), resent()[0].SequenceNumber)
+	assert.Equal(t, []byte{1, 2}, resent()[0].Payload)
+}

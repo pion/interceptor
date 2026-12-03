@@ -28,6 +28,7 @@ func (r *ResponderInterceptorFactory) NewInterceptor(_ string) (interceptor.Inte
 		streamsFilter: streamSupportNack,
 		size:          1024,
 		streams:       map[uint32]*localStream{},
+		rtxSequencers: map[uint32]rtp.Sequencer{},
 		now:           time.Now,
 	}
 
@@ -63,16 +64,20 @@ type ResponderInterceptor struct {
 	loggerFactory logging.LoggerFactory
 	packetFactory rtpbuffer.PacketFactory
 	now           func() time.Time
-	rate          retransmissionRate
 
-	streams   map[uint32]*localStream
-	streamsMu sync.Mutex
+	streams map[uint32]*localStream
+	// rtxSequencers numbers each RTX SSRC. Entries outlive their streams so
+	// that a rebound stream continues its RTX sequence numbers.
+	rtxSequencers map[uint32]rtp.Sequencer
+	streamsMu     sync.Mutex
 }
 
 type localStream struct {
 	rtpBuffer      *rtpbuffer.RTPBuffer
 	rtpBufferMutex sync.RWMutex
 	rtpWriter      interceptor.RTPWriter
+	rtxSSRC        uint32
+	rtxSequencer   rtp.Sequencer
 	rtt            time.Duration
 	rttSamples     int64
 }
@@ -133,6 +138,14 @@ func (n *ResponderInterceptor) BindLocalStream(
 		rtpWriter: writer,
 	}
 	n.streamsMu.Lock()
+	if info.SSRCRetransmission != 0 && info.PayloadTypeRetransmission != 0 {
+		stream.rtxSSRC = info.SSRCRetransmission
+		stream.rtxSequencer = n.rtxSequencers[stream.rtxSSRC]
+		if stream.rtxSequencer == nil {
+			stream.rtxSequencer = rtp.NewRandomSequencer()
+			n.rtxSequencers[stream.rtxSSRC] = stream.rtxSequencer
+		}
+	}
 	n.streams[info.SSRC] = stream
 	n.streamsMu.Unlock()
 
@@ -222,12 +235,20 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack) {
 }
 
 func (n *ResponderInterceptor) resendPacket(stream *localStream, packet *rtpbuffer.RetainablePacket) {
+	header := packet.Header()
+	if stream.rtxSequencer != nil && header.SSRC == stream.rtxSSRC {
+		// SRTP derives the rollover counter from the sequence numbers it encrypts,
+		// so number each RTX packet as it is sent, not when it was stored.
+		rtxHeader := header.Clone()
+		rtxHeader.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
+		header = &rtxHeader
+	}
 	resend := rtpbuffer.NewResend(func(sent bool) {
 		packet.EndResend(n.now(), sent)
 		packet.Release()
 	})
 	attributes := interceptor.Attributes{rtpbuffer.ResendKey{}: resend}
-	_, err := stream.rtpWriter.Write(packet.Header(), packet.Payload(), attributes)
+	_, err := stream.rtpWriter.Write(header, packet.Payload(), attributes)
 	if err != nil {
 		n.log.Warnf("failed resending nacked packet: %+v", err)
 	}
