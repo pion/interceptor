@@ -57,11 +57,12 @@ func (g *InterceptorFactory) NewInterceptor(_ string) (interceptor.Interceptor, 
 //	arriving) quickly enough.
 type ReceiverInterceptor struct {
 	interceptor.NoOp
-	buffers       map[uint32]*JitterBuffer
-	bufferOptions []Option
-	m             sync.Mutex
-	log           logging.LeveledLogger
-	loggerFactory logging.LoggerFactory
+	buffers         map[uint32]*JitterBuffer
+	bufferOptions   []Option
+	registerBitrate func(info *interceptor.StreamInfo, set func(bps int))
+	m               sync.Mutex
+	log             logging.LeveledLogger
+	loggerFactory   logging.LoggerFactory
 }
 
 // NewInterceptor returns a new InterceptorFactory.
@@ -74,11 +75,25 @@ func NewInterceptor(opts ...ReceiverInterceptorOption) (*InterceptorFactory, err
 func (i *ReceiverInterceptor) BindRemoteStream(
 	info *interceptor.StreamInfo, reader interceptor.RTPReader,
 ) interceptor.RTPReader {
-	buffer := New(i.bufferOptions...)
+	opts := append([]Option{WithClockRate(info.ClockRate)}, i.bufferOptions...)
+	if i.registerBitrate != nil {
+		opts = append(opts, withDynamicDefaults())
+	}
+	buffer := New(opts...)
 
 	i.m.Lock()
 	i.buffers[info.SSRC] = buffer
 	i.m.Unlock()
+
+	if i.registerBitrate != nil {
+		i.registerBitrate(info, func(bps int) {
+			i.m.Lock()
+			defer i.m.Unlock()
+			if i.buffers[info.SSRC] == buffer {
+				buffer.SetTargetBitrate(bps)
+			}
+		})
+	}
 
 	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
 		buf := make([]byte, len(b))
@@ -95,7 +110,7 @@ func (i *ReceiverInterceptor) BindRemoteStream(
 		buffer.Push(packet)
 		rPacket, err := buffer.popRetainable()
 		if err != nil {
-			return 0, attr, ErrPopWhileBuffering
+			return 0, attr, err
 		}
 		out := rtp.Packet{
 			Header:  *rPacket.Header(),
