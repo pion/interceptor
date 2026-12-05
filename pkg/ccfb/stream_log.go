@@ -10,15 +10,22 @@ import (
 	"github.com/pion/rtcp"
 )
 
-const maxReportsPerReportBlock = 16384
+const (
+	maxReportsPerReportBlock = 16384
+
+	// reorderWindow is how far below the report pointer a late packet may be
+	// and still be reported.
+	reorderWindow = 64
+)
 
 type streamLog struct {
 	ssrc                       uint32
 	sequence                   sequencenumber.Unwrapper
 	init                       bool
-	nextSequenceNumberToReport int64 // next to report
-	lastSequenceNumberReceived int64 // highest received
-	log                        map[int64]*packetReport
+	nextSequenceNumberToReport int64                   // lowest sequence number not yet covered by a report
+	lastSequenceNumberReceived int64                   // highest received
+	log                        map[int64]*packetReport // received, not yet reported
+	reported                   map[int64]*packetReport // received and reported, within reorderWindow
 }
 
 func newStreamLog(ssrc uint32) *streamLog {
@@ -29,6 +36,7 @@ func newStreamLog(ssrc uint32) *streamLog {
 		nextSequenceNumberToReport: 0,
 		lastSequenceNumberReceived: 0,
 		log:                        map[int64]*packetReport{},
+		reported:                   map[int64]*packetReport{},
 	}
 }
 
@@ -38,8 +46,10 @@ func (l *streamLog) add(ts time.Time, sequenceNumber uint16, ecn uint8) {
 		l.init = true
 		l.nextSequenceNumberToReport = unwrappedSequenceNumber
 	}
-	// Drop late/duplicate packets below the report pointer: metricsAfter never reads below it, so they would leak.
-	if unwrappedSequenceNumber < l.nextSequenceNumberToReport {
+	if unwrappedSequenceNumber < l.nextSequenceNumberToReport-reorderWindow {
+		return
+	}
+	if _, ok := l.reported[unwrappedSequenceNumber]; ok {
 		return
 	}
 	l.log[unwrappedSequenceNumber] = &packetReport{
@@ -49,66 +59,99 @@ func (l *streamLog) add(ts time.Time, sequenceNumber uint16, ecn uint8) {
 	if l.lastSequenceNumberReceived < unwrappedSequenceNumber {
 		l.lastSequenceNumberReceived = unwrappedSequenceNumber
 	}
+	if pending := l.lastSequenceNumberReceived - l.nextSequenceNumberToReport + 1; pending > maxReportsPerReportBlock {
+		l.advance(l.lastSequenceNumberReceived - maxReportsPerReportBlock + 1)
+	}
 }
 
-// metricsAfter iterates over all packets order of their sequence number.
-// Packets are removed until the first loss is detected.
-//
-//nolint:cyclop
-func (l *streamLog) metricsAfter(reference time.Time, maxReportBlocks int64) rtcp.CCFeedbackReportBlock {
+// advance moves the report pointer forward to next and drops unreported packets below next.
+func (l *streamLog) advance(next int64) {
+	for seq := range l.log {
+		if seq < next {
+			delete(l.log, seq)
+		}
+	}
+	l.nextSequenceNumberToReport = max(l.nextSequenceNumberToReport, next)
+	l.prune()
+}
+
+// prune drops packets that are more than reorderWindow below the report pointer.
+func (l *streamLog) prune() {
+	for seq := range l.log {
+		if seq < l.nextSequenceNumberToReport-reorderWindow {
+			delete(l.log, seq)
+		}
+	}
+	for seq := range l.reported {
+		if seq < l.nextSequenceNumberToReport-reorderWindow {
+			delete(l.reported, seq)
+		}
+	}
+}
+
+// firstUnreported returns the lowest sequence number the next report has to start at.
+func (l *streamLog) firstUnreported() int64 {
+	first := l.nextSequenceNumberToReport
+	for seq := range l.log {
+		if seq < first {
+			first = seq
+		}
+	}
+
+	return first
+}
+
+// pending returns the number of metric blocks needed to report all unreported packets.
+func (l *streamLog) pending() int64 {
 	if len(l.log) == 0 {
+		return 0
+	}
+
+	return l.lastSequenceNumberReceived - l.firstUnreported() + 1
+}
+
+// metricsAfter reports from the lowest unreported packet to the highest
+// received one, repeating already reported sequence numbers after late packets.
+// If that exceeds maxReportBlocks:
+//   - new packets alone do not fit: report the newest, drop the rest and all late packets.
+//   - otherwise: report the first maxReportBlocks, leave the rest for the next report.
+func (l *streamLog) metricsAfter(reference time.Time, maxReportBlocks int64) rtcp.CCFeedbackReportBlock {
+	if l.lastSequenceNumberReceived-l.nextSequenceNumberToReport+1 > maxReportBlocks {
+		l.advance(l.lastSequenceNumberReceived - maxReportBlocks + 1)
+	}
+	numReports := min(l.pending(), maxReportBlocks)
+	if numReports <= 0 {
 		return rtcp.CCFeedbackReportBlock{
 			MediaSSRC:     l.ssrc,
 			BeginSequence: uint16(l.nextSequenceNumberToReport), //nolint:gosec // G115
 			MetricBlocks:  []rtcp.CCFeedbackMetricBlock{},
 		}
 	}
-	numReports := l.lastSequenceNumberReceived - l.nextSequenceNumberToReport + 1
-	if numReports > maxReportBlocks {
-		numReports = maxReportBlocks
-		newNext := l.lastSequenceNumberReceived - maxReportBlocks + 1
-		// Reclaim entries we advance past: metricsAfter never reads below the pointer, so they would leak.
-		for seq := range l.log {
-			if seq < newNext {
-				delete(l.log, seq)
-			}
-		}
-		l.nextSequenceNumberToReport = newNext
-	}
+	begin := l.firstUnreported()
 	metricBlocks := make([]rtcp.CCFeedbackMetricBlock, numReports)
-	offset := l.nextSequenceNumberToReport
-	lastReceived := l.nextSequenceNumberToReport
-	gapDetected := false
-	for i := offset; i <= l.lastSequenceNumberReceived; i++ { //nolint:varnamelen // i int64
-		received := false
-		ecn := uint8(0)
-		ato := uint16(0)
-		if report, ok := l.log[i]; ok {
-			received = true
-			ecn = report.ecn
-			ato = getArrivalTimeOffset(reference, report.arrivalTime)
+	for i := range numReports {
+		seq := begin + i
+		report, ok := l.log[seq]
+		if ok {
+			delete(l.log, seq)
+			l.reported[seq] = report
+		} else {
+			report, ok = l.reported[seq]
 		}
-		metricBlocks[i-offset] = rtcp.CCFeedbackMetricBlock{
-			Received:          received,
-			ECN:               rtcp.ECN(ecn),
-			ArrivalTimeOffset: ato,
-		}
-
-		if !gapDetected {
-			if received && i == l.nextSequenceNumberToReport {
-				delete(l.log, i)
-				l.nextSequenceNumberToReport++
-				lastReceived = i
-			}
-			if i > lastReceived+1 {
-				gapDetected = true
+		if ok {
+			metricBlocks[i] = rtcp.CCFeedbackMetricBlock{
+				Received:          true,
+				ECN:               rtcp.ECN(report.ecn),
+				ArrivalTimeOffset: getArrivalTimeOffset(reference, report.arrivalTime),
 			}
 		}
 	}
+	l.nextSequenceNumberToReport = max(l.nextSequenceNumberToReport, begin+numReports)
+	l.prune()
 
 	return rtcp.CCFeedbackReportBlock{
 		MediaSSRC:     l.ssrc,
-		BeginSequence: uint16(offset), //nolint:gosec // G115
+		BeginSequence: uint16(begin), //nolint:gosec // G115
 		MetricBlocks:  metricBlocks,
 	}
 }
