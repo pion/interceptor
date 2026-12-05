@@ -323,3 +323,72 @@ func TestSenderInterceptor_Leak(t *testing.T) {
 		stream.ReceiveRTP(&rtp.Packet{Header: hdr})
 	}
 }
+
+func TestSenderInterceptor_RepairKeepsMediaSSRC(t *testing.T) {
+	for _, tc := range []struct {
+		mimeType string
+		repair   bool
+	}{
+		{mimeType: "video/rtx"},
+		{mimeType: "video/flexfec-03"},
+		{mimeType: "video/flexfec"},
+		{mimeType: "video/custom", repair: true},
+	} {
+		t.Run(tc.mimeType, func(t *testing.T) {
+			mt := &test.MockTime{}
+			mt.SetNow(time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC))
+			mTick := &test.MockTicker{C: make(chan time.Time)}
+			f, err := NewSenderInterceptor(
+				SendNow(mt.Now),
+				SendTicker(func(time.Duration) Ticker { return mTick }),
+			)
+			assert.NoError(t, err)
+
+			sender, err := f.NewInterceptor("")
+			assert.NoError(t, err)
+
+			extensions := []interceptor.RTPHeaderExtension{{URI: transportCCURI, ID: 1}}
+			stream := test.NewMockStream(&interceptor.StreamInfo{
+				SSRC:                1,
+				MimeType:            "video/VP8",
+				RTPHeaderExtensions: extensions,
+			}, sender)
+			defer func() {
+				assert.NoError(t, stream.Close())
+			}()
+
+			header := func(ssrc uint32, transportSequence uint16) rtp.Header {
+				hdr := rtp.Header{Version: 2, SSRC: ssrc}
+				tcc, marshalErr := (&rtp.TransportCCExtension{TransportSequence: transportSequence}).Marshal()
+				assert.NoError(t, marshalErr)
+				assert.NoError(t, hdr.SetExtension(1, tcc))
+
+				return hdr
+			}
+
+			repairPacket, err := (&rtp.Packet{Header: header(2, 5), Payload: []byte{0, 0}}).Marshal()
+			assert.NoError(t, err)
+			repair := sender.BindRemoteStream(&interceptor.StreamInfo{
+				SSRC:                2,
+				MimeType:            tc.mimeType,
+				Repair:              tc.repair,
+				RTPHeaderExtensions: extensions,
+			}, interceptor.RTPProcessorFunc(func([]byte, interceptor.Attributes) error { return nil }))
+
+			for seq := range uint16(5) {
+				stream.ReceiveRTP(&rtp.Packet{Header: header(1, seq)})
+				assert.NoError(t, (<-stream.ReadRTP()).Err)
+			}
+			// The repair packet is the last one recorded before the feedback is built.
+			assert.NoError(t, repair.Process(repairPacket, nil))
+			mTick.Tick(mt.Now())
+
+			pkts := <-stream.WrittenRTCP()
+			assert.Equal(t, 1, len(pkts))
+			cc, ok := pkts[0].(*rtcp.TransportLayerCC)
+			assert.True(t, ok)
+			assert.Equal(t, uint32(1), cc.MediaSSRC, "feedback must name the media stream, not the repair stream")
+			assert.Equal(t, uint16(6), cc.PacketStatusCount)
+		})
+	}
+}
