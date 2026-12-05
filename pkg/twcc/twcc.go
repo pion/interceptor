@@ -46,7 +46,11 @@ func NewRecorder(senderSSRC uint32) *Recorder {
 // Record marks a packet with mediaSSRC and a transport wide sequence number sequenceNumber as received at arrivalTime.
 func (r *Recorder) Record(mediaSSRC uint32, sequenceNumber uint16, arrivalTime int64) {
 	r.mediaSSRC = mediaSSRC
+	r.record(sequenceNumber, arrivalTime)
+}
 
+// record marks a packet as received without changing the media SSRC of the feedback.
+func (r *Recorder) record(sequenceNumber uint16, arrivalTime int64) {
 	// "Unwrap" the sequence number to get a monotonically increasing sequence number that
 	// won't wrap around after math.MaxUint16.
 	unwrappedSN := r.sequenceUnwrapper.Unwrap(sequenceNumber)
