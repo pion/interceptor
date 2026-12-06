@@ -320,3 +320,6 @@ type packet struct {
 func (p *packet) len() int {
 	return p.header.MarshalSize() + len(p.payload)
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*InterceptorFactory) Stage() interceptor.Stage { return interceptor.StageTransport }

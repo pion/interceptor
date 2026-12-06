@@ -68,3 +68,6 @@ func (s *SenderInterceptor) BindLocalStream(
 func (s *SenderInterceptor) Close() error {
 	return s.PacketDumper.Close()
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*SenderInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageWire }

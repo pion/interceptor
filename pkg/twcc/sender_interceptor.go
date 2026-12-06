@@ -257,3 +257,6 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 		}
 	}
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*SenderInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

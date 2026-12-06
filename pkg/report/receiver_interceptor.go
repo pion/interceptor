@@ -193,3 +193,6 @@ func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) inte
 		return i, attr, nil
 	})
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*ReceiverInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

@@ -126,3 +126,6 @@ func (r *FecInterceptor) BindLocalStream(
 		},
 	)
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*FecInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

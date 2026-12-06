@@ -243,3 +243,6 @@ func (n *GeneratorInterceptor) isClosed() bool {
 		return false
 	}
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*GeneratorInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

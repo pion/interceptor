@@ -261,3 +261,6 @@ func (i *Interceptor) processFeedback(ts time.Time, pkts []rtcp.Packet) (time.Du
 
 	return shortestRTT, i.history.buildReport()
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*InterceptorFactory) Stage() interceptor.Stage { return interceptor.StageWire }

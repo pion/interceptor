@@ -14,6 +14,8 @@ import (
 
 // Factory provides an interface for constructing interceptors.
 type Factory interface {
+	// Stage declares where this interceptor belongs. Build fails when factories are added out of stage order.
+	Stage() Stage
 	NewInterceptor(id string) (Interceptor, error)
 }
 

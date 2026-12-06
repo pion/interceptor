@@ -292,3 +292,6 @@ func (r *Interceptor) BindRemoteStream(
 		},
 	)
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*InterceptorFactory) Stage() interceptor.Stage { return interceptor.StageTransport }

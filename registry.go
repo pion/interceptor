@@ -3,6 +3,26 @@
 
 package interceptor
 
+import (
+	"errors"
+	"fmt"
+)
+
+// Stage is where a factory sits in the interceptor chain.
+type Stage uint8
+
+// Stages from the application toward the network. Interceptors that create packets belong in
+// StageFeedback, so that the ones in StageTransport see every packet that is sent.
+const (
+	StagePlayout Stage = iota
+	StageFeedback
+	StageTransport
+	StageWire
+)
+
+// ErrStageOrder means a factory was added after one from a stage closer to the application.
+var ErrStageOrder = errors.New("interceptor: factory added out of stage order")
+
 // Registry is a collector for interceptors.
 type Registry struct {
 	factories []Factory
@@ -20,7 +40,11 @@ func (r *Registry) Build(id string) (Interceptor, error) {
 	}
 
 	interceptors := make([]Interceptor, 0, len(r.factories))
-	for _, f := range r.factories {
+	for n, f := range r.factories {
+		if n > 0 && f.Stage() > r.factories[n-1].Stage() {
+			return nil, fmt.Errorf("%w: %T after %T", ErrStageOrder, f, r.factories[n-1])
+		}
+
 		i, err := f.NewInterceptor(id)
 		if err != nil {
 			return nil, err

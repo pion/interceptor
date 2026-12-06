@@ -72,3 +72,8 @@ func (h *HeaderExtensionInterceptor) BindLocalStream(
 		},
 	)
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*HeaderExtensionInterceptorFactory) Stage() interceptor.Stage {
+	return interceptor.StageTransport
+}

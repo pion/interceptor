@@ -205,3 +205,6 @@ func (r *GeneratorInterceptor) BindRTCPReader(reader interceptor.RTCPReader) int
 func (r *GeneratorInterceptor) ForcePLI(ssrc ...uint32) {
 	r.immediatePLINeeded <- ssrc
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*ReceiverInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

@@ -264,3 +264,6 @@ func (n *ResponderInterceptor) updateRTT(reports []rtcp.ReceptionReport) {
 		}
 	}
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*ResponderInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }

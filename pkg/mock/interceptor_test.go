@@ -121,3 +121,20 @@ func TestInterceptor(t *testing.T) {
 		assert.Equal(t, uint32(1), atomic.LoadUint32(&cntClose), "CloseFn is expected to be called once")
 	})
 }
+
+func TestRegistryStages(t *testing.T) {
+	add := func(stages ...interceptor.Stage) error {
+		var registry interceptor.Registry
+		for _, stage := range stages {
+			registry.Add(&Factory{At: stage, NewInterceptorFn: func(string) (interceptor.Interceptor, error) {
+				return &Interceptor{}, nil
+			}})
+		}
+		_, err := registry.Build("")
+
+		return err
+	}
+
+	assert.NoError(t, add(interceptor.StageWire, interceptor.StageFeedback, interceptor.StageFeedback, 0))
+	assert.ErrorIs(t, add(interceptor.StageFeedback, interceptor.StageWire), interceptor.ErrStageOrder)
+}

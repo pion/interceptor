@@ -71,10 +71,11 @@ func TestSenderInterceptor(t *testing.T) {
 
 		for i := range 10 {
 			assert.NoError(t, stream.WriteRTP(&rtp.Packet{
-				Header:  rtp.Header{SequenceNumber: uint16(i)}, //nolint:gosec // G115
+				Header:  rtp.Header{SSRC: 123456, SequenceNumber: uint16(i)}, //nolint:gosec // G115
 				Payload: []byte("\x00\x00"),
 			}))
 		}
+		assert.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{SSRC: 1, SequenceNumber: 100, Timestamp: 9}}))
 
 		mt.SetNow(time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC))
 		pkts := <-stream.WrittenRTCP()
@@ -114,6 +115,7 @@ func TestSenderInterceptor(t *testing.T) {
 		for i := range 10 {
 			assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 				Header: rtp.Header{
+					SSRC:           123456,
 					SequenceNumber: uint16(i), //nolint:gosec // G115
 					Timestamp:      uint32(i), //nolint:gosec // G115
 				},
@@ -124,6 +126,7 @@ func TestSenderInterceptor(t *testing.T) {
 		// Skip a packet, then redeliver it out-of-order
 		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 			Header: rtp.Header{
+				SSRC:           123456,
 				SequenceNumber: 12,
 				Timestamp:      12,
 			},
@@ -131,6 +134,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}))
 		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 			Header: rtp.Header{
+				SSRC:           123456,
 				SequenceNumber: 11,
 				Timestamp:      11,
 			},
@@ -177,6 +181,7 @@ func TestSenderInterceptor(t *testing.T) {
 		for i := range 10 {
 			assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 				Header: rtp.Header{
+					SSRC:           123456,
 					SequenceNumber: uint16(i), //nolint:gosec // G115
 					Timestamp:      uint32(i), //nolint:gosec // G115
 				},
@@ -187,6 +192,7 @@ func TestSenderInterceptor(t *testing.T) {
 		// Skip a packet, then redeliver it out-of-order
 		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 			Header: rtp.Header{
+				SSRC:           123456,
 				SequenceNumber: 12,
 				Timestamp:      12,
 			},
@@ -194,6 +200,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}))
 		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
 			Header: rtp.Header{
+				SSRC:           123456,
 				SequenceNumber: 11,
 				Timestamp:      11,
 			},
@@ -245,7 +252,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}()
 
 		<-loopStarted
-		assert.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: 0}, Payload: []byte("\x00\x00")}))
+		assert.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{SSRC: 123456, SequenceNumber: 0}, Payload: []byte("\x00\x00")}))
 		for range 5 {
 			advanceTicker()
 			pkts := <-stream.WrittenRTCP()
@@ -289,7 +296,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}
 
 		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
-			Header:  rtp.Header{SequenceNumber: 7, Timestamp: 90000},
+			Header:  rtp.Header{SSRC: 123456, SequenceNumber: 7, Timestamp: 90000},
 			Payload: []byte("\x00\x00\x00"),
 		}))
 		mTick.Tick(mNow.Now())
@@ -339,7 +346,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}, interceptor.RTPWriterFunc(func(*rtp.Header, []byte, interceptor.Attributes) (int, error) {
 			return 0, nil
 		}))
-		_, err = rtpWriter.Write(&rtp.Header{SequenceNumber: 0}, []byte("\x00\x00"), nil)
+		_, err = rtpWriter.Write(&rtp.Header{SSRC: 123456, SequenceNumber: 0}, []byte("\x00\x00"), nil)
 		assert.NoError(t, err)
 
 		<-loopStarted
@@ -379,7 +386,7 @@ func TestSenderInterceptor(t *testing.T) {
 		}()
 
 		<-loopStarted
-		assert.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{SequenceNumber: 0}, Payload: []byte("\x00\x00")}))
+		assert.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{SSRC: 123456, SequenceNumber: 0}, Payload: []byte("\x00\x00")}))
 		mTick.Tick(mNow.Now())
 
 		// The bogus entry is skipped and the real stream still reports.

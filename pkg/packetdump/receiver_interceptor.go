@@ -95,3 +95,6 @@ func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) inte
 func (r *ReceiverInterceptor) Close() error {
 	return r.PacketDumper.Close()
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*ReceiverInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageWire }

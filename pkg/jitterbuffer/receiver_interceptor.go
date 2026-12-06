@@ -144,3 +144,6 @@ func (i *ReceiverInterceptor) Close() error {
 
 	return nil
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*InterceptorFactory) Stage() interceptor.Stage { return interceptor.StagePlayout }

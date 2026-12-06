@@ -159,7 +159,9 @@ func (s *SenderInterceptor) BindLocalStream(
 	s.streams.Store(info.SSRC, stream)
 
 	return interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, a interceptor.Attributes) (int, error) {
-		stream.processRTP(s.now(), header, payload)
+		if header.SSRC == info.SSRC {
+			stream.processRTP(s.now(), header, payload)
+		}
 
 		return writer.Write(header, payload, a)
 	})
@@ -169,3 +171,6 @@ func (s *SenderInterceptor) BindLocalStream(
 func (s *SenderInterceptor) UnbindLocalStream(info *interceptor.StreamInfo) {
 	s.streams.Delete(info.SSRC)
 }
+
+// Stage returns the registry stage for this interceptor.
+func (*SenderInterceptorFactory) Stage() interceptor.Stage { return interceptor.StageFeedback }
