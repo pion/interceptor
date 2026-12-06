@@ -110,15 +110,11 @@ func (l *streamLog) pending() int64 {
 	return l.lastSequenceNumberReceived - l.firstUnreported() + 1
 }
 
-// metricsAfter reports from the lowest unreported packet to the highest
-// received one, repeating already reported sequence numbers after late packets.
-// If that exceeds maxReportBlocks:
-//   - new packets alone do not fit: report the newest, drop the rest and all late packets.
-//   - otherwise: report the first maxReportBlocks, leave the rest for the next report.
+// metricsAfter reports up to maxReportBlocks sequence numbers, starting at the
+// lowest unreported packet. Each sequence number at or above the report pointer
+// is reported once. Late packets below the pointer are reported together with
+// the already reported sequence numbers between them and the pointer.
 func (l *streamLog) metricsAfter(reference time.Time, maxReportBlocks int64) rtcp.CCFeedbackReportBlock {
-	if l.lastSequenceNumberReceived-l.nextSequenceNumberToReport+1 > maxReportBlocks {
-		l.advance(l.lastSequenceNumberReceived - maxReportBlocks + 1)
-	}
 	numReports := min(l.pending(), maxReportBlocks)
 	if numReports <= 0 {
 		return rtcp.CCFeedbackReportBlock{
