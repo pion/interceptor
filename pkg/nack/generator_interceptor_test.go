@@ -261,3 +261,125 @@ func TestGeneratorInterceptor_NoDeadlockWithReentrantRTCPWriter(t *testing.T) {
 		assert.Fail(t, "GeneratorInterceptor.Close deadlocked with reentrant RTCP writer")
 	}
 }
+
+func rtxReader(t *testing.T, pkt *rtp.Packet) interceptor.RTPReader {
+	t.Helper()
+
+	raw, err := pkt.Marshal()
+	assert.NoError(t, err)
+
+	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+		return copy(b, raw), a, nil
+	})
+}
+
+func TestGeneratorInterceptor_RTXRepairStopsNack(t *testing.T) {
+	const interval = time.Millisecond * 10
+	f, err := NewGeneratorInterceptor(GeneratorSize(64), GeneratorInterval(interval))
+	assert.NoError(t, err)
+
+	gen, err := f.NewInterceptor("")
+	assert.NoError(t, err)
+
+	stream := test.NewMockStream(&interceptor.StreamInfo{
+		SSRC:         1,
+		MimeType:     "video/VP8",
+		RTCPFeedback: []interceptor.RTCPFeedback{{Type: "nack"}},
+	}, gen)
+	defer func() {
+		assert.NoError(t, stream.Close())
+	}()
+
+	reader := gen.BindRemoteStream(&interceptor.StreamInfo{SSRC: 2, MimeType: "video/rtx"}, rtxReader(t, &rtp.Packet{
+		Header:  rtp.Header{Version: 2, SSRC: 2, SequenceNumber: 500},
+		Payload: []byte{0, 11, 0xAA},
+	}))
+
+	for _, seqNum := range []uint16{10, 12} {
+		stream.ReceiveRTP(&rtp.Packet{Header: rtp.Header{SSRC: 1, SequenceNumber: seqNum}})
+		assert.NoError(t, (<-stream.ReadRTP()).Err)
+	}
+	attr := interceptor.Attributes{}
+	attr.SetRepairedSSRC(1)
+	_, _, err = reader.Read(make([]byte, 1500), attr)
+	assert.NoError(t, err)
+
+	// Drop NACKs that may have been sent before the repair arrived.
+	time.Sleep(interval * 2)
+	for len(stream.WrittenRTCP()) > 0 {
+		<-stream.WrittenRTCP()
+	}
+
+	select {
+	case pkts := <-stream.WrittenRTCP():
+		assert.Fail(t, "unexpected NACK after RTX repair", "%v", pkts)
+	case <-time.After(interval * 3):
+	}
+}
+
+func TestGeneratorInterceptor_RTXRepairIgnored(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		packet   *rtp.Packet
+		repaired uint32
+		setAttr  bool
+	}{
+		{
+			name:     "NoAttribute",
+			packet:   &rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 2}, Payload: []byte{0, 11}},
+			repaired: 1,
+		},
+		{
+			name: "PaddingOnly",
+			packet: &rtp.Packet{
+				Header:      rtp.Header{Version: 2, SSRC: 2, Padding: true},
+				PaddingSize: 4,
+			},
+			repaired: 1,
+			setAttr:  true,
+		},
+		{
+			name:     "TooShort",
+			packet:   &rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 2}, Payload: []byte{0}},
+			repaired: 1,
+			setAttr:  true,
+		},
+		{
+			name:     "UnboundSSRC",
+			packet:   &rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 2}, Payload: []byte{0, 11}},
+			repaired: 3,
+			setAttr:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := NewGeneratorInterceptor(GeneratorSize(64))
+			assert.NoError(t, err)
+			i, err := f.NewInterceptor("")
+			assert.NoError(t, err)
+			gen, ok := i.(*GeneratorInterceptor)
+			assert.True(t, ok)
+			defer func() {
+				assert.NoError(t, gen.Close())
+			}()
+
+			gen.BindRemoteStream(&interceptor.StreamInfo{
+				SSRC:         1,
+				RTCPFeedback: []interceptor.RTCPFeedback{{Type: "nack"}},
+			}, interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+				return 0, a, nil
+			}))
+			gen.receiveLogs[1].add(10)
+			gen.receiveLogs[1].add(12)
+
+			reader := gen.BindRemoteStream(&interceptor.StreamInfo{SSRC: 2, MimeType: "video/rtx"}, rtxReader(t, tc.packet))
+			attr := interceptor.Attributes{}
+			if tc.setAttr {
+				attr.SetRepairedSSRC(tc.repaired)
+			}
+			_, _, err = reader.Read(make([]byte, 1500), attr)
+			assert.NoError(t, err)
+
+			assert.Equal(t, []uint16{11}, gen.receiveLogs[1].missingSeqNumbers(0, make([]uint16, 64)))
+		})
+	}
+}

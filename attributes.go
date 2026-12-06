@@ -15,6 +15,7 @@ type unmarshaledDataKeyType int
 const (
 	rtpHeaderKey unmarshaledDataKeyType = iota
 	rtcpPacketsKey
+	repairedSSRCKey
 )
 
 var errInvalidType = errors.New("found value of invalid type in attributes map")
@@ -76,4 +77,17 @@ func (a Attributes) GetRTCPPackets(raw []byte) ([]rtcp.Packet, error) {
 	}
 
 	return pkts, nil
+}
+
+// SetRepairedSSRC records the SSRC of the stream repaired by an RTX packet.
+// The caller of Read on an RTX stream sets it to the SSRC of the stream being repaired.
+func (a Attributes) SetRepairedSSRC(ssrc uint32) {
+	a[repairedSSRCKey] = ssrc
+}
+
+// GetRepairedSSRC returns the SSRC set by SetRepairedSSRC, if present.
+func (a Attributes) GetRepairedSSRC() (uint32, bool) {
+	ssrc, ok := a[repairedSSRCKey].(uint32)
+
+	return ssrc, ok
 }

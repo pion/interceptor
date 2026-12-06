@@ -162,3 +162,18 @@ func TestAttributesGetRTCPPackets(t *testing.T) {
 		}
 	})
 }
+
+func TestAttributesRepairedSSRC(t *testing.T) {
+	attributes := Attributes{}
+	_, ok := attributes.GetRepairedSSRC()
+	assert.False(t, ok)
+
+	attributes.SetRepairedSSRC(1234)
+	ssrc, ok := attributes.GetRepairedSSRC()
+	assert.True(t, ok)
+	assert.Equal(t, uint32(1234), ssrc)
+
+	var nilAttributes Attributes
+	_, ok = nilAttributes.GetRepairedSSRC()
+	assert.False(t, ok)
+}

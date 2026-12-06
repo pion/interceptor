@@ -4,7 +4,11 @@
 // Package nack provides interceptors to implement sending and receiving negative acknowledgements
 package nack
 
-import "github.com/pion/interceptor"
+import (
+	"strings"
+
+	"github.com/pion/interceptor"
+)
 
 func streamSupportNack(info *interceptor.StreamInfo) bool {
 	for _, fb := range info.RTCPFeedback {
@@ -14,4 +18,8 @@ func streamSupportNack(info *interceptor.StreamInfo) bool {
 	}
 
 	return false
+}
+
+func isRTX(info *interceptor.StreamInfo) bool {
+	return strings.HasSuffix(strings.ToLower(info.MimeType), "/rtx")
 }

@@ -4,6 +4,7 @@
 package nack
 
 import (
+	"encoding/binary"
 	"math/rand"
 	"slices"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/pion/interceptor/internal/validation"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
 )
 
 // GeneratorInterceptorFactory is a interceptor.Factory for a GeneratorInterceptor.
@@ -99,6 +101,9 @@ func (n *GeneratorInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) int
 func (n *GeneratorInterceptor) BindRemoteStream(
 	info *interceptor.StreamInfo, reader interceptor.RTPReader,
 ) interceptor.RTPReader {
+	if isRTX(info) {
+		return n.bindRTXStream(reader)
+	}
 	if !n.streamsFilter(info) {
 		return reader
 	}
@@ -126,6 +131,42 @@ func (n *GeneratorInterceptor) BindRemoteStream(
 
 		return i, attr, nil
 	})
+}
+
+// bindRTXStream marks the original sequence number of each RTX packet as
+// received in the log of the stream named by the repaired SSRC attribute.
+func (n *GeneratorInterceptor) bindRTXStream(reader interceptor.RTPReader) interceptor.RTPReader {
+	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+		i, attr, err := reader.Read(b, a)
+		if err != nil {
+			return 0, nil, err
+		}
+
+		repairedSSRC, ok := attr.GetRepairedSSRC()
+		if !ok {
+			return i, attr, nil
+		}
+		if osn, ok := originalSequenceNumber(b[:i]); ok {
+			n.receiveLogsMu.Lock()
+			receiveLog := n.receiveLogs[repairedSSRC]
+			n.receiveLogsMu.Unlock()
+			if receiveLog != nil {
+				receiveLog.add(osn)
+			}
+		}
+
+		return i, attr, nil
+	})
+}
+
+// originalSequenceNumber returns the OSN from the payload of the RTX packet raw.
+func originalSequenceNumber(raw []byte) (uint16, bool) {
+	var pkt rtp.Packet
+	if err := pkt.Unmarshal(raw); err != nil || len(pkt.Payload) < 2 {
+		return 0, false
+	}
+
+	return binary.BigEndian.Uint16(pkt.Payload), true
 }
 
 // UnbindRemoteStream is called when the Stream is removed. It can be used to clean up any data related to that track.
