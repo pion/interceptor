@@ -3,14 +3,42 @@
 
 package interceptor
 
-// Registry is a collector for interceptors.
-type Registry struct {
-	factories []Factory
+import (
+	"slices"
+	"sort"
+
+	"github.com/pion/interceptor/internal/chainorder"
+)
+
+// Position is a binding position from the network toward the application.
+// Its zero value is the application end.
+type Position = chainorder.Position
+
+//nolint:gochecknoglobals
+var (
+	// PositionNetwork is the network end of the chain, before every built-in.
+	PositionNetwork = chainorder.Network.Position()
+	// PositionApplication is the application end of the chain, after every built-in.
+	PositionApplication Position
+)
+
+type registration struct {
+	factory  Factory
+	position Position
 }
 
-// Add adds a new Interceptor to the registry.
+// Registry is a collector for interceptors.
+type Registry struct {
+	factories []registration
+}
+
+// Add registers f at its declared position.
 func (r *Registry) Add(f Factory) {
-	r.factories = append(r.factories, f)
+	position := f.Position()
+	index := sort.Search(len(r.factories), func(i int) bool {
+		return chainorder.Compare(r.factories[i].position, position) > 0
+	})
+	r.factories = slices.Insert(r.factories, index, registration{factory: f, position: position})
 }
 
 // Build constructs a single Interceptor from a InterceptorRegistry.
@@ -20,8 +48,8 @@ func (r *Registry) Build(id string) (Interceptor, error) {
 	}
 
 	interceptors := make([]Interceptor, 0, len(r.factories))
-	for _, f := range r.factories {
-		i, err := f.NewInterceptor(id)
+	for _, entry := range r.factories {
+		i, err := entry.factory.NewInterceptor(id)
 		if err != nil {
 			return nil, err
 		}

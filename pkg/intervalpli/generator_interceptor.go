@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 )
@@ -204,4 +205,9 @@ func (r *GeneratorInterceptor) BindRTCPReader(reader interceptor.RTCPReader) int
 // ForcePLI sends a PLI request to the tracks matching the provided SSRCs.
 func (r *GeneratorInterceptor) ForcePLI(ssrc ...uint32) {
 	r.immediatePLINeeded <- ssrc
+}
+
+// Position returns the registry position for this interceptor.
+func (*ReceiverInterceptorFactory) Position() interceptor.Position {
+	return chainorder.IntervalPLI.Position()
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtp"
 )
 
@@ -125,4 +126,9 @@ func (r *FecInterceptor) BindLocalStream(
 			return result, errors.Join(errs...)
 		},
 	)
+}
+
+// Position returns the registry position for this interceptor.
+func (*FecInterceptorFactory) Position() interceptor.Position {
+	return chainorder.FlexFECEncoder.Position()
 }

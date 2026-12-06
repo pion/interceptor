@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/interceptor/internal/ntp"
 	"github.com/pion/interceptor/internal/rtpbuffer"
 	"github.com/pion/interceptor/internal/validation"
@@ -263,4 +264,9 @@ func (n *ResponderInterceptor) updateRTT(reports []rtcp.ReceptionReport) {
 			stream.rtpBufferMutex.Unlock()
 		}
 	}
+}
+
+// Position returns the registry position for this interceptor.
+func (*ResponderInterceptorFactory) Position() interceptor.Position {
+	return chainorder.NACKResponder.Position()
 }

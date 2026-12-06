@@ -14,6 +14,10 @@ import (
 
 // Factory provides an interface for constructing interceptors.
 type Factory interface {
+	// Position declares where the registry binds this interceptor. A custom factory
+	// returns an end of the chain, such as PositionApplication, or a place next to a
+	// built-in, such as nackFactory.Position().Before().
+	Position() Position
 	NewInterceptor(id string) (Interceptor, error)
 }
 

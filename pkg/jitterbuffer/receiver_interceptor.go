@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtp"
 )
@@ -144,3 +145,6 @@ func (i *ReceiverInterceptor) Close() error {
 
 	return nil
 }
+
+// Position returns the registry position for this interceptor.
+func (*InterceptorFactory) Position() interceptor.Position { return chainorder.JitterBuffer.Position() }

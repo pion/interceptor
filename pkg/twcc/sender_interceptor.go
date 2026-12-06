@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtp"
 )
@@ -256,4 +257,9 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 			}
 		}
 	}
+}
+
+// Position returns the registry position for this interceptor.
+func (*SenderInterceptorFactory) Position() interceptor.Position {
+	return chainorder.TWCCSender.Position()
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -292,3 +293,6 @@ func (r *Interceptor) BindRemoteStream(
 		},
 	)
 }
+
+// Position returns the registry position for this interceptor.
+func (*InterceptorFactory) Position() interceptor.Position { return chainorder.Stats.Position() }

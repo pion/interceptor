@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 )
@@ -192,4 +193,9 @@ func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) inte
 
 		return i, attr, nil
 	})
+}
+
+// Position returns the registry position for this interceptor.
+func (*ReceiverInterceptorFactory) Position() interceptor.Position {
+	return chainorder.ReceiverReport.Position()
 }

@@ -5,6 +5,7 @@ package packetdump
 
 import (
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 )
 
 // ReceiverInterceptorFactory is a interceptor.Factory for a ReceiverInterceptor.
@@ -94,4 +95,9 @@ func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) inte
 // Close closes the interceptor.
 func (r *ReceiverInterceptor) Close() error {
 	return r.PacketDumper.Close()
+}
+
+// Position returns the registry position for this interceptor.
+func (*ReceiverInterceptorFactory) Position() interceptor.Position {
+	return chainorder.PacketDumpReceiver.Position()
 }

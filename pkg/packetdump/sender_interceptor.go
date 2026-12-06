@@ -5,6 +5,7 @@ package packetdump
 
 import (
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
@@ -67,4 +68,9 @@ func (s *SenderInterceptor) BindLocalStream(
 // Close closes the interceptor.
 func (s *SenderInterceptor) Close() error {
 	return s.PacketDumper.Close()
+}
+
+// Position returns the registry position for this interceptor.
+func (*SenderInterceptorFactory) Position() interceptor.Position {
+	return chainorder.PacketDumpSender.Position()
 }

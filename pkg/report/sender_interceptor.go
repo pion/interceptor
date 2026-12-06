@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -168,4 +169,9 @@ func (s *SenderInterceptor) BindLocalStream(
 // UnbindLocalStream is called when the Stream is removed. It can be used to clean up any data related to that track.
 func (s *SenderInterceptor) UnbindLocalStream(info *interceptor.StreamInfo) {
 	s.streams.Delete(info.SSRC)
+}
+
+// Position returns the registry position for this interceptor.
+func (*SenderInterceptorFactory) Position() interceptor.Position {
+	return chainorder.SenderReport.Position()
 }

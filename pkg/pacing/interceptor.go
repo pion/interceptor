@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/interceptor/internal/rtpbuffer"
 	"github.com/pion/logging"
 	"github.com/pion/rtp"
@@ -320,3 +321,6 @@ type packet struct {
 func (p *packet) len() int {
 	return p.header.MarshalSize() + len(p.payload)
 }
+
+// Position returns the registry position for this interceptor.
+func (*InterceptorFactory) Position() interceptor.Position { return chainorder.Pacing.Position() }

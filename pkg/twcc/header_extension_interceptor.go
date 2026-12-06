@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtp"
 )
 
@@ -71,4 +72,9 @@ func (h *HeaderExtensionInterceptor) BindLocalStream(
 			return writer.Write(header, payload, attributes)
 		},
 	)
+}
+
+// Position returns the registry position for this interceptor.
+func (*HeaderExtensionInterceptorFactory) Position() interceptor.Position {
+	return chainorder.TWCCHeaderExtension.Position()
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/interceptor/internal/validation"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
@@ -242,4 +243,9 @@ func (n *GeneratorInterceptor) isClosed() bool {
 	default:
 		return false
 	}
+}
+
+// Position returns the registry position for this interceptor.
+func (*GeneratorInterceptorFactory) Position() interceptor.Position {
+	return chainorder.NACKGenerator.Position()
 }
