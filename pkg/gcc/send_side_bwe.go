@@ -160,7 +160,7 @@ func (e *SendSideBWE) AddStream(info *interceptor.StreamInfo, writer interceptor
 		}
 	}
 
-	e.pacer.AddStream(info.SSRC, interceptor.RTPWriterFunc(
+	streamWriter := interceptor.RTPWriterFunc(
 		func(header *rtp.Header, payload []byte, attributes interceptor.Attributes) (int, error) {
 			if hdrExtID != 0 {
 				if attributes == nil {
@@ -174,7 +174,16 @@ func (e *SendSideBWE) AddStream(info *interceptor.StreamInfo, writer interceptor
 
 			return writer.Write(header, payload, attributes)
 		},
-	))
+	)
+
+	// Retransmissions and FEC for this stream are written through the same
+	// writer but carry their own SSRCs, so the pacer must know them as well.
+	e.pacer.AddStream(info.SSRC, streamWriter)
+	for _, ssrc := range []uint32{info.SSRCRetransmission, info.SSRCForwardErrorCorrection} {
+		if ssrc != 0 {
+			e.pacer.AddStream(ssrc, streamWriter)
+		}
+	}
 
 	return e.pacer
 }
