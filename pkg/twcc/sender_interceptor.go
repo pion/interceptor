@@ -12,6 +12,7 @@ import (
 
 	"github.com/pion/interceptor"
 	"github.com/pion/logging"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
@@ -262,8 +263,12 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 			if len(pkts) == 0 {
 				continue
 			}
-			if _, err := writer.Write(pkts, nil); err != nil {
-				s.log.Error(err.Error())
+			// Write each feedback packet on its own so that the size bound
+			// applied to each packet also bounds the datagram.
+			for _, pkt := range pkts {
+				if _, err := writer.Write([]rtcp.Packet{pkt}, nil); err != nil {
+					s.log.Error(err.Error())
+				}
 			}
 		}
 	}
