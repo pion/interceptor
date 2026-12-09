@@ -214,3 +214,56 @@ func TestReceiverRTCPPerPacketFilter(t *testing.T) {
 	// Only single PictureLossIndication should have been written.
 	assert.Equal(t, []byte{123}, buf.Bytes())
 }
+
+func TestReceiverDumpsPacketWhenReadBufferIsReused(t *testing.T) {
+	pkts := make([][]byte, 2)
+	for i := range pkts {
+		header := rtp.Header{Version: 2, SequenceNumber: uint16(i)}
+		assert.NoError(t, header.SetExtension(1, []byte{byte(i), byte(i)}))
+		raw, err := (&rtp.Packet{Header: header, Payload: []byte{byte(i), byte(i), byte(i)}}).Marshal()
+		assert.NoError(t, err)
+		pkts[i] = raw
+	}
+
+	overwritten := make(chan struct{})
+	var dumped []*rtp.Packet
+	factory, err := NewReceiverInterceptor(
+		RTPWriter(&bytes.Buffer{}),
+		RTPFormatter(func(pkt *rtp.Packet, _ interceptor.Attributes) string {
+			<-overwritten
+			dumped = append(dumped, pkt.Clone())
+
+			return ""
+		}),
+	)
+	assert.NoError(t, err)
+
+	testInterceptor, err := factory.NewInterceptor("")
+	assert.NoError(t, err)
+
+	next := 0
+	reader := testInterceptor.BindRemoteStream(&interceptor.StreamInfo{}, interceptor.RTPReaderFunc(
+		func(b []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+			n := copy(b, pkts[next])
+			if next == 1 {
+				close(overwritten)
+			}
+			next++
+
+			return n, attributes, nil
+		},
+	))
+
+	buf := make([]byte, 1500)
+	for range pkts {
+		_, _, err = reader.Read(buf, nil)
+		assert.NoError(t, err)
+	}
+	assert.NoError(t, testInterceptor.Close())
+
+	assert.Len(t, dumped, len(pkts))
+	for i, pkt := range dumped {
+		assert.Equal(t, []byte{byte(i), byte(i)}, pkt.GetExtension(1))
+		assert.Equal(t, []byte{byte(i), byte(i), byte(i)}, pkt.Payload)
+	}
+}

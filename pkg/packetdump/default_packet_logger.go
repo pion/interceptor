@@ -4,6 +4,7 @@
 package packetdump
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"sync"
@@ -47,8 +48,8 @@ func (d *defaultPacketLogger) LogRTPPacket(header *rtp.Header, payload []byte, a
 	case d.rtpChan <- &rtpDump{
 		attributes: attributes,
 		packet: &rtp.Packet{
-			Header:  *header,
-			Payload: payload,
+			Header:  header.Clone(),
+			Payload: bytes.Clone(payload),
 		},
 	}:
 	case <-d.close:
