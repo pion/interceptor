@@ -101,6 +101,7 @@ func TestInterceptor(t *testing.T) {
 	t.Run("calls_add_outgoing", func(t *testing.T) {
 		cases := []struct {
 			twcc     bool
+			padding  byte
 			packets  []uint16
 			expected []PacketReport
 		}{
@@ -116,6 +117,14 @@ func TestInterceptor(t *testing.T) {
 					{SequenceNumber: 0, RTPSequenceNumber: 7, Size: 12, Departure: mockTimeStamp},
 					{SequenceNumber: 0, RTPSequenceNumber: 8, Size: 12, Departure: mockTimeStamp},
 					{SequenceNumber: 0, RTPSequenceNumber: 9, Size: 12, Departure: mockTimeStamp},
+				},
+			},
+			{
+				twcc:    false,
+				padding: 255,
+				packets: []uint16{7},
+				expected: []PacketReport{
+					{SequenceNumber: 0, RTPSequenceNumber: 7, Size: 267, Departure: mockTimeStamp},
 				},
 			},
 			{
@@ -157,7 +166,7 @@ func TestInterceptor(t *testing.T) {
 				stream := test.NewMockStream(info, i)
 
 				for _, pkt := range tc.packets {
-					packet := &rtp.Packet{Header: rtp.Header{SequenceNumber: pkt}}
+					packet := &rtp.Packet{Header: rtp.Header{SequenceNumber: pkt, Padding: tc.padding > 0, PaddingSize: tc.padding}}
 					if tc.twcc {
 						ext := rtp.TransportCCExtension{
 							TransportSequence: pkt,
