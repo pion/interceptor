@@ -267,3 +267,64 @@ func TestReceiverDumpsPacketWhenReadBufferIsReused(t *testing.T) {
 		assert.Equal(t, []byte{byte(i), byte(i), byte(i)}, pkt.Payload)
 	}
 }
+
+func TestReceiverDumpsRTCPWhenReadBufferIsReused(t *testing.T) {
+	batches := make([][]byte, 2)
+	for i := range batches {
+		data := []byte{byte(i), byte(i), byte(i), byte(i)}
+		raw, err := rtcp.Marshal([]rtcp.Packet{
+			&rtcp.ApplicationDefined{SSRC: 1, Name: "test", Data: data},
+			&rtcp.ReceiverReport{SSRC: 1, ProfileExtensions: data},
+		})
+		assert.NoError(t, err)
+		batches[i] = raw
+	}
+
+	overwritten := make(chan struct{})
+	var dumped [][]rtcp.Packet
+	factory, err := NewReceiverInterceptor(
+		RTCPWriter(&bytes.Buffer{}),
+		RTCPFormatter(func(pkts []rtcp.Packet, _ interceptor.Attributes) string {
+			<-overwritten
+			dumped = append(dumped, pkts)
+
+			return ""
+		}),
+	)
+	assert.NoError(t, err)
+
+	testInterceptor, err := factory.NewInterceptor("")
+	assert.NoError(t, err)
+
+	next := 0
+	reader := testInterceptor.BindRTCPReader(interceptor.RTCPReaderFunc(
+		func(b []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+			n := copy(b, batches[next])
+			if next == 1 {
+				close(overwritten)
+			}
+			next++
+
+			return n, attributes, nil
+		},
+	))
+
+	buf := make([]byte, 1500)
+	for range batches {
+		_, _, err = reader.Read(buf, nil)
+		assert.NoError(t, err)
+	}
+	assert.NoError(t, testInterceptor.Close())
+
+	assert.Len(t, dumped, len(batches))
+	for i, pkts := range dumped {
+		data := []byte{byte(i), byte(i), byte(i), byte(i)}
+		assert.Len(t, pkts, 2)
+		app, ok := pkts[0].(*rtcp.ApplicationDefined)
+		assert.True(t, ok)
+		assert.Equal(t, data, app.Data)
+		rr, ok := pkts[1].(*rtcp.ReceiverReport)
+		assert.True(t, ok)
+		assert.Equal(t, data, rr.ProfileExtensions)
+	}
+}
