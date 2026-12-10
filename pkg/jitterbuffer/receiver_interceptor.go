@@ -5,6 +5,7 @@ package jitterbuffer
 
 import (
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 
@@ -105,15 +106,14 @@ func (i *ReceiverInterceptor) BindRemoteStream(
 			return err
 		}
 
-		arrived := packet.SequenceNumber
-
 		i.m.Lock()
-		buffer.Push(packet)
+		// The caller may reuse attr for its next packet, so keep a copy with this one.
+		buffer.push(packet, maps.Clone(attr))
 		rPacket, err := buffer.popRetainable()
 		var out []byte
-		samePacket := false
 		if err == nil {
-			samePacket = rPacket.Header().SequenceNumber == arrived
+			// Play out the packet with the attributes it arrived with.
+			attr = rPacket.Attributes()
 			out, err = (&rtp.Packet{Header: *rPacket.Header(), Payload: rPacket.Payload()}).Marshal()
 			rPacket.Release()
 		}
@@ -125,11 +125,6 @@ func (i *ReceiverInterceptor) BindRemoteStream(
 			return nil
 		case err != nil:
 			return err
-		}
-
-		// attr describes the packet that arrived, which is not necessarily the one played out.
-		if !samePacket {
-			attr = make(interceptor.Attributes)
 		}
 
 		return next.Process(out, attr)

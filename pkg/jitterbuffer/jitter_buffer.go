@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/interceptor/internal/rtpbuffer"
 	"github.com/pion/rtp"
 )
@@ -297,10 +298,16 @@ func (jb *JitterBuffer) updateStats(lastPktSeqNo uint16) {
 // not clone the data, so if the memory is expected to be reused, the caller
 // should pass a copy of the packet they wish to buffer.
 func (jb *JitterBuffer) Push(packet *rtp.Packet) {
+	jb.push(packet, nil)
+}
+
+// push is Push, keeping attributes with the packet until it is popped or dropped.
+func (jb *JitterBuffer) push(packet *rtp.Packet, attributes interceptor.Attributes) {
 	rPacket, err := jb.packetFactory.NewPacket(&packet.Header, packet.Payload, 0, 0)
 	if err != nil {
 		return
 	}
+	rPacket.SetAttributes(attributes)
 	if jb.dynamic != nil {
 		jb.dynamic.observe(packet)
 	}

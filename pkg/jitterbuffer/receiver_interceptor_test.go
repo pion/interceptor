@@ -205,3 +205,34 @@ func TestReceiverDynamicLengthLoss(t *testing.T) {
 	assert.NoError(t, stream.Close())
 	assert.NoError(t, testInterceptor.Close())
 }
+
+func TestReceiverKeepsAttributesOfBufferedPackets(t *testing.T) {
+	type seqKey struct{}
+	testInterceptor := newDynamicInterceptor(t, WithBufferOptions(WithMinimumPacketCount(2)))
+
+	var played []uint16
+	processor := testInterceptor.BindRemoteStream(
+		&interceptor.StreamInfo{SSRC: 1, ClockRate: 90000},
+		interceptor.RTPProcessorFunc(func(packet []byte, attributes interceptor.Attributes) error {
+			header, err := attributes.GetRTPHeader(packet)
+			assert.NoError(t, err)
+			assert.Equal(t, header.SequenceNumber, attributes.Get(seqKey{}), "attributes of another packet")
+			played = append(played, header.SequenceNumber)
+
+			return nil
+		}),
+	)
+
+	attributes := interceptor.Attributes{}
+	for seq := uint16(100); seq < 104; seq++ {
+		raw, err := (&rtp.Packet{Header: rtp.Header{Version: 2, SSRC: 1, SequenceNumber: seq}}).Marshal()
+		assert.NoError(t, err)
+		clear(attributes)
+		attributes.Set(seqKey{}, seq)
+		_, err = attributes.GetRTPHeader(raw)
+		assert.NoError(t, err)
+		assert.NoError(t, processor.Process(raw, attributes))
+	}
+	assert.Equal(t, []uint16{100, 101, 102}, played)
+	assert.NoError(t, testInterceptor.Close())
+}
