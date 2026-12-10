@@ -9,6 +9,8 @@ type Chain struct {
 	// recoveryIndex is the number of interceptors that observe incoming RTP before repair.
 	// Recovered RTP enters the incoming chain after them.
 	recoveryIndex int
+	// positioned is set when the interceptors come from a Registry, ordered by position.
+	positioned bool
 }
 
 // NewChain returns a new Chain interceptor.
@@ -58,17 +60,28 @@ func (i *Chain) UnbindLocalStream(ctx *StreamInfo) {
 // RTPRecoveryProcessor: Process runs every interceptor, from the network toward
 // the application, and ProcessRecovered skips the interceptors placed before the
 // NACK generator, which already observed the repair packet on arrival.
+// A repair stream (StreamInfo.Repair) is bound only to those interceptors.
 func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcessor {
+	bound := i.remoteInterceptors(ctx)
 	// Bind from the application end, so each interceptor gets the one after it.
-	for idx := len(i.interceptors) - 1; idx >= i.recoveryIndex; idx-- {
-		next = i.interceptors[idx].BindRemoteStream(ctx, next)
+	for idx := len(bound) - 1; idx >= i.recoveryIndex; idx-- {
+		next = bound[idx].BindRemoteStream(ctx, next)
 	}
 	recovered := next
 	for idx := i.recoveryIndex - 1; idx >= 0; idx-- {
-		next = i.interceptors[idx].BindRemoteStream(ctx, next)
+		next = bound[idx].BindRemoteStream(ctx, next)
 	}
 
 	return &chainProcessor{arrival: next, recovered: recovered}
+}
+
+// remoteInterceptors returns the interceptors bound to an incoming stream.
+func (i *Chain) remoteInterceptors(ctx *StreamInfo) []Interceptor {
+	if ctx != nil && ctx.Repair && i.positioned {
+		return i.interceptors[:i.recoveryIndex]
+	}
+
+	return i.interceptors
 }
 
 type chainProcessor struct {
@@ -85,7 +98,7 @@ func (p *chainProcessor) ProcessRecovered(packet []byte, attributes Attributes) 
 
 // UnbindRemoteStream is called when the Stream is removed. It can be used to clean up any data related to that track.
 func (i *Chain) UnbindRemoteStream(ctx *StreamInfo) {
-	for _, interceptor := range i.interceptors {
+	for _, interceptor := range i.remoteInterceptors(ctx) {
 		interceptor.UnbindRemoteStream(ctx)
 	}
 }

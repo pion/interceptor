@@ -62,5 +62,5 @@ func (r *Registry) Build(id string) (Interceptor, error) {
 		}
 	}
 
-	return &Chain{interceptors: interceptors, recoveryIndex: recoveryIndex}, nil
+	return &Chain{interceptors: interceptors, recoveryIndex: recoveryIndex, positioned: true}, nil
 }
