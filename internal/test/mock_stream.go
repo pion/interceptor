@@ -162,7 +162,7 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 			}
 
 			// Process the RTP packet through the interceptor pipeline
-			_, _, err = mockStream.rtpProcessor.Process(i, buf[:i], attrs)
+			i, _, err = mockStream.rtpProcessor.Process(i, buf, attrs)
 			if err != nil {
 				continue
 			}
