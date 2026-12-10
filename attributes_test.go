@@ -296,4 +296,14 @@ func TestNewChainHasNoRecoveryEntry(t *testing.T) {
 	repair := chain.BindRemoteStream(&StreamInfo{SSRC: 2, Repair: true}, deliver)
 	assert.NoError(t, repair.Process(make([]byte, 12), nil))
 	assert.Equal(t, []string{"first", "second"}, seen)
+
+	registry := &Registry{}
+	registry.Add(&testPositionedFactory{at: chainorder.TWCCSender.Position(), bind: func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+		return next
+	}})
+	inner, err := registry.Build("")
+	assert.NoError(t, err)
+	nested := NewChain([]Interceptor{inner, observe("receiver-report")})
+	_, ok = nested.BindRemoteStream(&StreamInfo{SSRC: 1}, deliver).(RTPRecoveryProcessor)
+	assert.False(t, ok)
 }

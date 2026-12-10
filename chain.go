@@ -67,6 +67,10 @@ func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcesso
 		for idx := len(i.interceptors) - 1; idx >= 0; idx-- {
 			next = i.interceptors[idx].BindRemoteStream(ctx, next)
 		}
+		// Hide the ProcessRecovered of a nested chain.
+		if _, ok := next.(RTPRecoveryProcessor); ok {
+			return RTPProcessorFunc(next.Process)
+		}
 
 		return next
 	}
