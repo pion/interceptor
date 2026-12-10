@@ -56,8 +56,10 @@ const (
 	Pacing
 	FlexFECEncoder
 	NACKResponder
-	NACKGenerator
+	// Receiver reports count packets as they arrived on the wire.
 	ReceiverReport
+	// Repaired RTP enters the incoming chain here.
+	NACKGenerator
 	// Sender reports count the primary stream before repair packets are generated.
 	SenderReport
 	IntervalPLI
