@@ -4,6 +4,8 @@
 package interceptor
 
 import (
+	"encoding/binary"
+	"slices"
 	"testing"
 
 	"github.com/pion/interceptor/internal/chainorder"
@@ -19,24 +21,51 @@ func TestAttributesGetRTPHeader(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("Present", func(t *testing.T) {
-		attributes := Attributes{
-			rtpHeaderKey: &rtp.Header{
-				Version:          0,
-				Padding:          false,
-				Extension:        false,
-				Marker:           false,
-				PayloadType:      0,
-				SequenceNumber:   0,
-				Timestamp:        0,
-				SSRC:             0,
-				ExtensionProfile: 0,
-				Extensions:       nil,
-			},
-		}
-		header, err := attributes.GetRTPHeader(nil)
+	t.Run("InvalidType", func(t *testing.T) {
+		attributes := Attributes{rtpHeaderKey: &rtp.Header{}}
+		_, err := attributes.GetRTPHeader(make([]byte, 12))
+		assert.ErrorIs(t, err, errInvalidType)
+	})
+
+	t.Run("Cached", func(t *testing.T) {
+		buf, err := (&rtp.Header{Version: 2, SequenceNumber: 7}).Marshal()
 		assert.NoError(t, err)
-		assert.Equal(t, attributes[rtpHeaderKey], header)
+		attributes := Attributes{}
+		first, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		second, err := attributes.GetRTPHeader(slices.Clone(buf))
+		assert.NoError(t, err)
+		assert.Same(t, first, second, "the same header bytes reuse the cached header")
+	})
+
+	t.Run("PacketChanged", func(t *testing.T) {
+		buf, err := (&rtp.Header{Version: 2, SequenceNumber: 103, SSRC: 2}).Marshal()
+		assert.NoError(t, err)
+		attributes := Attributes{}
+		header, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		assert.Equal(t, uint16(103), header.SequenceNumber)
+
+		// Rewrite the packet in place, as RTX decapsulation does.
+		binary.BigEndian.PutUint16(buf[2:4], 101)
+		binary.BigEndian.PutUint32(buf[8:12], 1)
+		header, err = attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		assert.Equal(t, uint16(101), header.SequenceNumber)
+		assert.Equal(t, uint32(1), header.SSRC)
+	})
+
+	t.Run("OutlivesBuffer", func(t *testing.T) {
+		original := &rtp.Header{Version: 2, Extension: true, ExtensionProfile: 0xBEDE}
+		assert.NoError(t, original.SetExtension(1, []byte{0x42}))
+		buf, err := original.Marshal()
+		assert.NoError(t, err)
+		attributes := Attributes{}
+		header, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+
+		clear(buf)
+		assert.Equal(t, []byte{0x42}, header.GetExtension(1), "the cached header must not point into the packet buffer")
 	})
 
 	t.Run("NotPresent", func(t *testing.T) {
