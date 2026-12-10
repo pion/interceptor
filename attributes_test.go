@@ -36,6 +36,10 @@ func TestAttributesGetRTPHeader(t *testing.T) {
 		second, err := attributes.GetRTPHeader(slices.Clone(buf))
 		assert.NoError(t, err)
 		assert.Same(t, first, second, "the same header bytes reuse the cached header")
+
+		cached, err := attributes.GetRTPHeader(nil)
+		assert.NoError(t, err)
+		assert.Same(t, first, cached, "nil looks up the cached header")
 	})
 
 	t.Run("PacketChanged", func(t *testing.T) {

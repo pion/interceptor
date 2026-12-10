@@ -5,6 +5,7 @@ package interceptor
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 
 	"github.com/pion/rtcp"
@@ -51,19 +52,14 @@ func (a Attributes) GetRTPHeader(raw []byte) (*rtp.Header, error) {
 		if !ok {
 			return nil, errInvalidType
 		}
-		if bytes.HasPrefix(raw, cached.raw) {
+		if raw == nil || bytes.HasPrefix(raw, cached.raw) {
 			return &cached.header, nil
 		}
 	}
 
-	var header rtp.Header
-	n, err := header.Unmarshal(raw)
-	if err != nil {
-		return nil, err
-	}
-	// Parse a copy, so extension payloads do not point into raw.
-	cached := &cachedRTPHeader{raw: bytes.Clone(raw[:n])}
-	if _, err = cached.header.Unmarshal(cached.raw); err != nil {
+	// Parse a copy of the header bytes, so extension payloads do not point into raw.
+	cached := &cachedRTPHeader{raw: bytes.Clone(raw[:rtpHeaderSize(raw)])}
+	if _, err := cached.header.Unmarshal(cached.raw); err != nil {
 		return nil, err
 	}
 	if a != nil {
@@ -71,6 +67,24 @@ func (a Attributes) GetRTPHeader(raw []byte) (*rtp.Header, error) {
 	}
 
 	return &cached.header, nil
+}
+
+// rtpHeaderSize returns the size of the RTP header at the start of raw, as
+// rtp.Header.Unmarshal reads it, or len(raw) if raw is too short to hold it.
+func rtpHeaderSize(raw []byte) int {
+	const fixedSize, csrcSize, extensionHeaderSize = 12, 4, 4
+	if len(raw) < fixedSize {
+		return len(raw)
+	}
+	size := fixedSize + csrcSize*int(raw[0]&0x0F)
+	if raw[0]&0x10 != 0 {
+		if len(raw) < size+extensionHeaderSize {
+			return len(raw)
+		}
+		size += extensionHeaderSize + 4*int(binary.BigEndian.Uint16(raw[size+2:]))
+	}
+
+	return min(size, len(raw))
 }
 
 // GetRTCPPackets gets the RTCP packets if present. If the packet slice is not
