@@ -174,7 +174,6 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 				return
 			}
 
-			//fmt.Println(p)
 			mockStream.rtpInModified <- RTPWithError{Packet: p}
 		}
 	}()

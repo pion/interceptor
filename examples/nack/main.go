@@ -52,14 +52,7 @@ func receiveRoutine() {
 	// Create our interceptor chain with just a NACK Generator
 	chain := interceptor.NewChain([]interceptor.Interceptor{generator})
 
-	// Create the writer just for a single SSRC stream
-	// this is a callback that is fired everytime a RTP packet is ready to be sent
-	streamReader := interceptor.RTPReaderFunc(
-		func(b []byte, _ interceptor.Attributes) (int, interceptor.Attributes, error) {
-			return len(b), nil, nil
-		},
-	)
-
+	// Bind the NACK generator to the incoming RTP stream.
 	streamProcessor := chain.BindRemoteStream(
 		&interceptor.StreamInfo{
 			SSRC:         ssrc,
@@ -80,11 +73,7 @@ func receiveRoutine() {
 
 		log.Println("Received RTP")
 
-		if _, _, err := streamReader.Read(buffer[:i], nil); err != nil {
-			panic(err)
-		}
-
-		if _, _, err = streamProcessor.Process(i, buffer[:i], nil); err != nil {
+		if _, _, err = streamProcessor.Process(i, buffer, nil); err != nil {
 			panic(err)
 		}
 
