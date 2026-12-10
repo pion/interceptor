@@ -4,8 +4,11 @@
 package interceptor
 
 import (
+	"encoding/binary"
+	"slices"
 	"testing"
 
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
@@ -18,24 +21,55 @@ func TestAttributesGetRTPHeader(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("Present", func(t *testing.T) {
-		attributes := Attributes{
-			rtpHeaderKey: &rtp.Header{
-				Version:          0,
-				Padding:          false,
-				Extension:        false,
-				Marker:           false,
-				PayloadType:      0,
-				SequenceNumber:   0,
-				Timestamp:        0,
-				SSRC:             0,
-				ExtensionProfile: 0,
-				Extensions:       nil,
-			},
-		}
-		header, err := attributes.GetRTPHeader(nil)
+	t.Run("InvalidType", func(t *testing.T) {
+		attributes := Attributes{rtpHeaderKey: &rtp.Header{}}
+		_, err := attributes.GetRTPHeader(make([]byte, 12))
+		assert.ErrorIs(t, err, errInvalidType)
+	})
+
+	t.Run("Cached", func(t *testing.T) {
+		buf, err := (&rtp.Header{Version: 2, SequenceNumber: 7}).Marshal()
 		assert.NoError(t, err)
-		assert.Equal(t, attributes[rtpHeaderKey], header)
+		attributes := Attributes{}
+		first, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		second, err := attributes.GetRTPHeader(slices.Clone(buf))
+		assert.NoError(t, err)
+		assert.Same(t, first, second, "the same header bytes reuse the cached header")
+
+		cached, err := attributes.GetRTPHeader(nil)
+		assert.NoError(t, err)
+		assert.Same(t, first, cached, "nil looks up the cached header")
+	})
+
+	t.Run("PacketChanged", func(t *testing.T) {
+		buf, err := (&rtp.Header{Version: 2, SequenceNumber: 103, SSRC: 2}).Marshal()
+		assert.NoError(t, err)
+		attributes := Attributes{}
+		header, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		assert.Equal(t, uint16(103), header.SequenceNumber)
+
+		// Rewrite the packet in place, as RTX decapsulation does.
+		binary.BigEndian.PutUint16(buf[2:4], 101)
+		binary.BigEndian.PutUint32(buf[8:12], 1)
+		header, err = attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+		assert.Equal(t, uint16(101), header.SequenceNumber)
+		assert.Equal(t, uint32(1), header.SSRC)
+	})
+
+	t.Run("OutlivesBuffer", func(t *testing.T) {
+		original := &rtp.Header{Version: 2, Extension: true, ExtensionProfile: 0xBEDE}
+		assert.NoError(t, original.SetExtension(1, []byte{0x42}))
+		buf, err := original.Marshal()
+		assert.NoError(t, err)
+		attributes := Attributes{}
+		header, err := attributes.GetRTPHeader(buf)
+		assert.NoError(t, err)
+
+		clear(buf)
+		assert.Equal(t, []byte{0x42}, header.GetExtension(1), "the cached header must not point into the packet buffer")
 	})
 
 	t.Run("NotPresent", func(t *testing.T) {
@@ -161,4 +195,115 @@ func TestAttributesGetRTCPPackets(t *testing.T) {
 			})
 		}
 	})
+}
+
+type bindRemoteStreamFunc func(*StreamInfo, RTPProcessor) RTPProcessor
+
+type testRemoteInterceptor struct {
+	NoOp
+	bind bindRemoteStreamFunc
+}
+
+func (i *testRemoteInterceptor) BindRemoteStream(info *StreamInfo, next RTPProcessor) RTPProcessor {
+	return i.bind(info, next)
+}
+
+type testPositionedFactory struct {
+	at   Position
+	bind bindRemoteStreamFunc
+}
+
+func (f *testPositionedFactory) NewInterceptor(string) (Interceptor, error) {
+	return &testRemoteInterceptor{bind: f.bind}, nil
+}
+
+func (f *testPositionedFactory) Position() Position { return f.at }
+
+func TestChainRecoveredEntrySkipsArrivalObservers(t *testing.T) {
+	var seen []string
+	observe := func(name string) bindRemoteStreamFunc {
+		return func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+			return RTPProcessorFunc(func(b []byte, a Attributes) error {
+				seen = append(seen, name)
+
+				return next.Process(b, a)
+			})
+		}
+	}
+
+	registry := &Registry{}
+	for _, observer := range []struct {
+		name string
+		at   Position
+	}{
+		{"application", PositionApplication},
+		{"jitterbuffer", chainorder.JitterBuffer.Position()},
+		{"nack", chainorder.NACKGenerator.Position()},
+		{"before-nack", chainorder.NACKGenerator.Position().Before()},
+		{"receiver-report", chainorder.ReceiverReport.Position()},
+		{"ccfb", chainorder.CCFBSender.Position()},
+		{"twcc", chainorder.TWCCSender.Position()},
+		{"stats", chainorder.Stats.Position()},
+		{"network", PositionNetwork},
+	} {
+		registry.Add(&testPositionedFactory{at: observer.at, bind: observe(observer.name)})
+	}
+	chain, err := registry.Build("")
+	assert.NoError(t, err)
+
+	var delivered []Attributes
+	bound := chain.BindRemoteStream(&StreamInfo{SSRC: 1}, RTPProcessorFunc(
+		func(_ []byte, a Attributes) error {
+			delivered = append(delivered, a)
+
+			return nil
+		},
+	))
+	processor, ok := bound.(RTPRecoveryProcessor)
+	assert.True(t, ok)
+
+	assert.NoError(t, processor.Process(make([]byte, 12), nil))
+	assert.Equal(t, []string{
+		"network", "stats", "twcc", "ccfb", "receiver-report",
+		"before-nack", "nack", "jitterbuffer", "application",
+	}, seen)
+
+	seen = nil
+	assert.NoError(t, processor.ProcessRecovered(make([]byte, 12), Attributes{"key": "value"}))
+	assert.Equal(t, []string{"before-nack", "nack", "jitterbuffer", "application"}, seen)
+	assert.Len(t, delivered, 2)
+	assert.Equal(t, "value", delivered[1].Get("key"))
+}
+
+func TestNewChainHasNoRecoveryEntry(t *testing.T) {
+	var seen []string
+	observe := func(name string) Interceptor {
+		return &testRemoteInterceptor{bind: func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+			return RTPProcessorFunc(func(b []byte, a Attributes) error {
+				seen = append(seen, name)
+
+				return next.Process(b, a)
+			})
+		}}
+	}
+	chain := NewChain([]Interceptor{observe("first"), observe("second")})
+	deliver := RTPProcessorFunc(func([]byte, Attributes) error { return nil })
+
+	// NewChain does not know where recovered RTP enters.
+	_, ok := chain.BindRemoteStream(&StreamInfo{SSRC: 1}, deliver).(RTPRecoveryProcessor)
+	assert.False(t, ok)
+
+	repair := chain.BindRemoteStream(&StreamInfo{SSRC: 2, Repair: true}, deliver)
+	assert.NoError(t, repair.Process(make([]byte, 12), nil))
+	assert.Equal(t, []string{"first", "second"}, seen)
+
+	registry := &Registry{}
+	registry.Add(&testPositionedFactory{at: chainorder.TWCCSender.Position(), bind: func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+		return next
+	}})
+	inner, err := registry.Build("")
+	assert.NoError(t, err)
+	nested := NewChain([]Interceptor{inner, observe("receiver-report")})
+	_, ok = nested.BindRemoteStream(&StreamInfo{SSRC: 1}, deliver).(RTPRecoveryProcessor)
+	assert.False(t, ok)
 }

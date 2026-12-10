@@ -17,10 +17,10 @@ import (
 type MockStream struct {
 	interceptor interceptor.Interceptor
 
-	rtcpReader interceptor.RTCPReader
-	rtcpWriter interceptor.RTCPWriter
-	rtpReader  interceptor.RTPReader
-	rtpWriter  interceptor.RTPWriter
+	rtcpReader   interceptor.RTCPReader
+	rtcpWriter   interceptor.RTCPWriter
+	rtpProcessor interceptor.RTPProcessor
+	rtpWriter    interceptor.RTPWriter
 
 	rtcpIn chan []rtcp.Packet
 	rtpIn  chan *rtp.Packet
@@ -96,24 +96,18 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 			},
 		),
 	)
-	mockStream.rtpReader = i.BindRemoteStream(
-		info, interceptor.RTPReaderFunc(
-			func(b []byte, attrs interceptor.Attributes) (int, interceptor.Attributes, error) {
-				p, ok := <-mockStream.rtpIn
-				if !ok {
-					return 0, nil, io.EOF
+	// Packets that leave the interceptors are delivered to ReadRTP.
+	mockStream.rtpProcessor = i.BindRemoteStream(
+		info, interceptor.RTPProcessorFunc(
+			func(b []byte, _ interceptor.Attributes) error {
+				p := &rtp.Packet{}
+				if err := p.Unmarshal(b); err != nil {
+					return err
 				}
+				// b is only valid during the call.
+				mockStream.rtpInModified <- RTPWithError{Packet: p.Clone()}
 
-				marshaled, err := p.Marshal()
-				if err != nil {
-					return 0, nil, io.EOF
-				} else if len(marshaled) > len(b) {
-					return 0, nil, io.ErrShortBuffer
-				}
-
-				copy(b, marshaled)
-
-				return len(marshaled), attrs, err
+				return nil
 			},
 		),
 	)
@@ -141,29 +135,16 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 		}
 	}()
 	go func() {
-		buf := make([]byte, 1500)
-		for {
-			i, _, err := mockStream.rtpReader.Read(buf, interceptor.Attributes{})
+		for p := range mockStream.rtpIn {
+			marshaled, err := p.Marshal()
+			if err == nil {
+				err = mockStream.rtpProcessor.Process(marshaled, interceptor.Attributes{})
+			}
 			if err != nil {
-				if err.Error() == "attempt to pop while buffering" {
-					continue
-				}
-				if errors.Is(err, io.EOF) {
-					mockStream.rtpInModified <- RTPWithError{Err: err}
-				}
-
-				return
-			}
-
-			p := &rtp.Packet{}
-			if err := p.Unmarshal(buf[:i]); err != nil {
 				mockStream.rtpInModified <- RTPWithError{Err: err}
-
-				return
 			}
-
-			mockStream.rtpInModified <- RTPWithError{Packet: p}
 		}
+		mockStream.rtpInModified <- RTPWithError{Err: io.EOF}
 	}()
 
 	return mockStream

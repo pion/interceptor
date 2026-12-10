@@ -98,10 +98,10 @@ func (n *GeneratorInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) int
 // BindRemoteStream lets you modify any incoming RTP packets. It is called once for per RemoteStream.
 // The returned method will be called once per rtp packet.
 func (n *GeneratorInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	if !n.streamsFilter(info) {
-		return reader
+		return next
 	}
 
 	// error is already checked in NewGeneratorInterceptor
@@ -110,22 +110,17 @@ func (n *GeneratorInterceptor) BindRemoteStream(
 	n.receiveLogs[info.SSRC] = receiveLog
 	n.receiveLogsMu.Unlock()
 
-	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-		i, attr, err := reader.Read(b, a)
-		if err != nil {
-			return 0, nil, err
-		}
-
+	return interceptor.RTPProcessorFunc(func(b []byte, attr interceptor.Attributes) error {
 		if attr == nil {
 			attr = make(interceptor.Attributes)
 		}
-		header, err := attr.GetRTPHeader(b[:i])
+		header, err := attr.GetRTPHeader(b)
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
 		receiveLog.add(header.SequenceNumber)
 
-		return i, attr, nil
+		return next.Process(b, attr)
 	})
 }
 

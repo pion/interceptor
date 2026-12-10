@@ -39,10 +39,11 @@ type Interceptor interface {
 	// UnbindLocalStream is called when the Stream is removed. It can be used to clean up any data related to that track.
 	UnbindLocalStream(info *StreamInfo)
 
-	// BindRemoteStream lets you modify any incoming RTP packets.
-	// It is called once for per RemoteStream. The returned method
-	// will be called once per rtp packet.
-	BindRemoteStream(info *StreamInfo, reader RTPReader) RTPReader
+	// BindRemoteStream lets you observe or modify incoming RTP packets.
+	// It is called once per RemoteStream with the processor that comes after this
+	// interceptor, toward the application. The returned processor is called once per
+	// rtp packet, and passes packets on by calling next zero, one or more times.
+	BindRemoteStream(info *StreamInfo, next RTPProcessor) RTPProcessor
 
 	// UnbindRemoteStream is called when the Stream is removed. It can be used to clean up any data related to that track.
 	UnbindRemoteStream(info *StreamInfo)
@@ -56,10 +57,26 @@ type RTPWriter interface {
 	Write(header *rtp.Header, payload []byte, attributes Attributes) (int, error)
 }
 
-// RTPReader is used by Interceptor.BindRemoteStream.
+// RTPReader reads rtp packets.
 type RTPReader interface {
 	// Read a rtp packet
 	Read([]byte, Attributes) (int, Attributes, error)
+}
+
+// RTPProcessor is used by Interceptor.BindRemoteStream.
+type RTPProcessor interface {
+	// Process handles one marshaled rtp packet. The packet is only valid during
+	// the call. A processor may modify the packet in place before passing it on.
+	Process(packet []byte, attributes Attributes) error
+}
+
+// RTPRecoveryProcessor is an RTPProcessor that also accepts packets part way through,
+// such as the one Chain.BindRemoteStream returns.
+type RTPRecoveryProcessor interface {
+	RTPProcessor
+	// ProcessRecovered handles RTP rebuilt from repair packets, such as RTX or FEC.
+	// It skips the interceptors that observed the repair packet on arrival.
+	ProcessRecovered(packet []byte, attributes Attributes) error
 }
 
 // RTCPWriter is used by Interceptor.BindRTCPWriter.
@@ -80,6 +97,9 @@ type RTPWriterFunc func(header *rtp.Header, payload []byte, attributes Attribute
 // RTPReaderFunc is an adapter for RTPReader interface.
 type RTPReaderFunc func([]byte, Attributes) (int, Attributes, error)
 
+// RTPProcessorFunc is an adapter for RTPProcessor interface.
+type RTPProcessorFunc func(packet []byte, attributes Attributes) error
+
 // RTCPWriterFunc is an adapter for RTCPWriter interface.
 type RTCPWriterFunc func(pkts []rtcp.Packet, attributes Attributes) (int, error)
 
@@ -94,6 +114,11 @@ func (f RTPWriterFunc) Write(header *rtp.Header, payload []byte, attributes Attr
 // Read a rtp packet.
 func (f RTPReaderFunc) Read(b []byte, a Attributes) (int, Attributes, error) {
 	return f(b, a)
+}
+
+// Process a rtp packet.
+func (f RTPProcessorFunc) Process(packet []byte, attributes Attributes) error {
+	return f(packet, attributes)
 }
 
 // Write a batch of rtcp packets.

@@ -107,20 +107,15 @@ func (s *SenderInterceptor) BindRTCPWriter(writer interceptor.RTCPWriter) interc
 // It is called once for per RemoteStream. The returned method
 // will be called once per rtp packet..
 func (s *SenderInterceptor) BindRemoteStream(
-	_ *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
-	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-		i, attr, err := reader.Read(b, a)
-		if err != nil {
-			return 0, nil, err
-		}
-
+	_ *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
+	return interceptor.RTPProcessorFunc(func(b []byte, attr interceptor.Attributes) error {
 		if attr == nil {
 			attr = make(interceptor.Attributes)
 		}
-		header, err := attr.GetRTPHeader(b[:i])
+		header, err := attr.GetRTPHeader(b)
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
 
 		p := packet{
@@ -131,11 +126,11 @@ func (s *SenderInterceptor) BindRemoteStream(
 		}
 		select {
 		case <-s.close:
-			return 0, nil, errClosed
+			return errClosed
 		case s.packetChan <- p:
 		}
 
-		return i, attr, nil
+		return next.Process(b, attr)
 	})
 }
 

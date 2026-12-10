@@ -6,6 +6,11 @@ package interceptor
 // Chain is an interceptor that runs all child interceptors in order.
 type Chain struct {
 	interceptors []Interceptor
+	// recoveryIndex is the number of interceptors that observe incoming RTP before repair.
+	// Recovered RTP enters the incoming chain after them.
+	recoveryIndex int
+	// recovery is set when a Registry built the chain, so it knows where recovered RTP enters.
+	recovery bool
 }
 
 // NewChain returns a new Chain interceptor.
@@ -51,19 +56,62 @@ func (i *Chain) UnbindLocalStream(ctx *StreamInfo) {
 }
 
 // BindRemoteStream lets you modify any incoming RTP packets.
-// It is called once for per RemoteStream. The returned method
-// will be called once per rtp packet.
-func (i *Chain) BindRemoteStream(ctx *StreamInfo, reader RTPReader) RTPReader {
-	for _, interceptor := range i.interceptors {
-		reader = interceptor.BindRemoteStream(ctx, reader)
+// It is called once for per RemoteStream. Process runs every interceptor, from the
+// network toward the application. For a Chain built by a Registry, the returned
+// processor is an RTPRecoveryProcessor: ProcessRecovered skips the interceptors
+// placed before the NACK generator, which already observed the repair packet.
+// A repair stream (StreamInfo.Repair) is bound only to those interceptors.
+func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcessor {
+	if !i.recovery {
+		// The chain does not know where recovered RTP enters, so it offers no ProcessRecovered.
+		for idx := len(i.interceptors) - 1; idx >= 0; idx-- {
+			next = i.interceptors[idx].BindRemoteStream(ctx, next)
+		}
+		// Hide the ProcessRecovered of a nested chain.
+		if _, ok := next.(RTPRecoveryProcessor); ok {
+			return RTPProcessorFunc(next.Process)
+		}
+
+		return next
 	}
 
-	return reader
+	bound := i.remoteInterceptors(ctx)
+	// Bind from the application end, so each interceptor gets the one after it.
+	for idx := len(bound) - 1; idx >= i.recoveryIndex; idx-- {
+		next = bound[idx].BindRemoteStream(ctx, next)
+	}
+	recovered := next
+	for idx := i.recoveryIndex - 1; idx >= 0; idx-- {
+		next = bound[idx].BindRemoteStream(ctx, next)
+	}
+
+	return &chainProcessor{arrival: next, recovered: recovered}
+}
+
+// remoteInterceptors returns the interceptors bound to an incoming stream.
+func (i *Chain) remoteInterceptors(ctx *StreamInfo) []Interceptor {
+	if ctx != nil && ctx.Repair && i.recovery {
+		return i.interceptors[:i.recoveryIndex]
+	}
+
+	return i.interceptors
+}
+
+type chainProcessor struct {
+	arrival, recovered RTPProcessor
+}
+
+func (p *chainProcessor) Process(packet []byte, attributes Attributes) error {
+	return p.arrival.Process(packet, attributes)
+}
+
+func (p *chainProcessor) ProcessRecovered(packet []byte, attributes Attributes) error {
+	return p.recovered.Process(packet, attributes)
 }
 
 // UnbindRemoteStream is called when the Stream is removed. It can be used to clean up any data related to that track.
 func (i *Chain) UnbindRemoteStream(ctx *StreamInfo) {
-	for _, interceptor := range i.interceptors {
+	for _, interceptor := range i.remoteInterceptors(ctx) {
 		interceptor.UnbindRemoteStream(ctx)
 	}
 }

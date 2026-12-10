@@ -4,6 +4,8 @@
 package interceptor
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 
 	"github.com/pion/rtcp"
@@ -32,27 +34,57 @@ func (a Attributes) Set(key any, val any) {
 	a[key] = val
 }
 
-// GetRTPHeader gets the RTP header if present. If it is not present, it will be
-// unmarshalled from the raw byte slice and stored in the attributes. If the
-// provided attributes is nil, GetRTPHeader will always unmarshal but will not
-// cache the result.
+// cachedRTPHeader is a header parsed from its own copy of the header bytes,
+// so it stays valid after the packet buffer is reused.
+type cachedRTPHeader struct {
+	raw    []byte
+	header rtp.Header
+}
+
+// GetRTPHeader returns the RTP header of raw. The parsed header is cached in the
+// attributes and reused while raw starts with the same header bytes, so a packet
+// that was modified or replaced is parsed again. If the provided attributes is
+// nil, GetRTPHeader will always unmarshal but will not cache the result.
+// The returned header does not reference raw, and must not be modified.
 func (a Attributes) GetRTPHeader(raw []byte) (*rtp.Header, error) {
 	if val, ok := a[rtpHeaderKey]; ok {
-		if header, ok := val.(*rtp.Header); ok {
-			return header, nil
+		cached, ok := val.(*cachedRTPHeader)
+		if !ok {
+			return nil, errInvalidType
 		}
-
-		return nil, errInvalidType
+		if raw == nil || bytes.HasPrefix(raw, cached.raw) {
+			return &cached.header, nil
+		}
 	}
-	header := &rtp.Header{}
-	if _, err := header.Unmarshal(raw); err != nil {
+
+	// Parse a copy of the header bytes, so extension payloads do not point into raw.
+	cached := &cachedRTPHeader{raw: bytes.Clone(raw[:rtpHeaderSize(raw)])}
+	if _, err := cached.header.Unmarshal(cached.raw); err != nil {
 		return nil, err
 	}
 	if a != nil {
-		a[rtpHeaderKey] = header
+		a[rtpHeaderKey] = cached
 	}
 
-	return header, nil
+	return &cached.header, nil
+}
+
+// rtpHeaderSize returns the size of the RTP header at the start of raw, as
+// rtp.Header.Unmarshal reads it, or len(raw) if raw is too short to hold it.
+func rtpHeaderSize(raw []byte) int {
+	const fixedSize, csrcSize, extensionHeaderSize = 12, 4, 4
+	if len(raw) < fixedSize {
+		return len(raw)
+	}
+	size := fixedSize + csrcSize*int(raw[0]&0x0F)
+	if raw[0]&0x10 != 0 {
+		if len(raw) < size+extensionHeaderSize {
+			return len(raw)
+		}
+		size += extensionHeaderSize + 4*int(binary.BigEndian.Uint16(raw[size+2:]))
+	}
+
+	return min(size, len(raw))
 }
 
 // GetRTCPPackets gets the RTCP packets if present. If the packet slice is not

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 )
 
@@ -25,6 +26,9 @@ type RetainablePacket struct {
 	// buffered packet (e.g. many PeekAtSequence calls) reuse one allocation
 	// instead of building a fresh *rtp.Packet each time. Cleared on release.
 	unwrapped *rtp.Packet
+
+	// attributes are the interceptor attributes the packet arrived with. Cleared on release.
+	attributes interceptor.Attributes
 
 	sequenceNumber uint16
 
@@ -75,6 +79,16 @@ func (p *RetainablePacket) SetUnwrapped(pkt *rtp.Packet) {
 	p.unwrapped = pkt
 }
 
+// Attributes returns the interceptor attributes stored with the packet.
+func (p *RetainablePacket) Attributes() interceptor.Attributes {
+	return p.attributes
+}
+
+// SetAttributes stores interceptor attributes with the packet until it is released.
+func (p *RetainablePacket) SetAttributes(attributes interceptor.Attributes) {
+	p.attributes = attributes
+}
+
 // Retain increases the reference count of the RetainablePacket.
 func (p *RetainablePacket) Retain() error {
 	for {
@@ -98,6 +112,7 @@ func (p *RetainablePacket) Release() {
 		p.buffer = nil
 		p.payload = nil
 		p.unwrapped = nil
+		p.attributes = nil
 	}
 }
 

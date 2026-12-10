@@ -4,6 +4,9 @@
 package jitterbuffer
 
 import (
+	"errors"
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/pion/interceptor"
@@ -74,8 +77,8 @@ func NewInterceptor(opts ...ReceiverInterceptorOption) (*InterceptorFactory, err
 // BindRemoteStream lets you modify any incoming RTP packets. It is called once for per RemoteStream.
 // The returned method will be called once per rtp packet.
 func (i *ReceiverInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	opts := append([]Option{WithClockRate(info.ClockRate)}, i.bufferOptions...)
 	if i.registerBitrate != nil {
 		opts = append(opts, withDynamicDefaults())
@@ -96,31 +99,35 @@ func (i *ReceiverInterceptor) BindRemoteStream(
 		})
 	}
 
-	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-		buf := make([]byte, len(b))
-		n, attr, err := reader.Read(buf, a)
-		if err != nil {
-			return n, attr, err
-		}
+	return interceptor.RTPProcessorFunc(func(b []byte, attr interceptor.Attributes) error {
 		packet := &rtp.Packet{}
-		if err = packet.Unmarshal(buf[:n]); err != nil {
-			return 0, nil, err
+		// The buffer keeps the packet, and b is only valid during this call.
+		if err := packet.Unmarshal(slices.Clone(b)); err != nil {
+			return err
 		}
-		i.m.Lock()
-		defer i.m.Unlock()
-		buffer.Push(packet)
-		rPacket, err := buffer.popRetainable()
-		if err != nil {
-			return 0, attr, err
-		}
-		out := rtp.Packet{
-			Header:  *rPacket.Header(),
-			Payload: rPacket.Payload(),
-		}
-		nlen, err := out.MarshalTo(b)
-		rPacket.Release()
 
-		return nlen, attr, err
+		i.m.Lock()
+		// The caller may reuse attr for its next packet, so keep a copy with this one.
+		buffer.push(packet, maps.Clone(attr))
+		rPacket, err := buffer.popRetainable()
+		var out []byte
+		if err == nil {
+			// Play out the packet with the attributes it arrived with.
+			attr = rPacket.Attributes()
+			out, err = (&rtp.Packet{Header: *rPacket.Header(), Payload: rPacket.Payload()}).Marshal()
+			rPacket.Release()
+		}
+		i.m.Unlock()
+
+		switch {
+		case errors.Is(err, ErrPopWhileBuffering) || errors.Is(err, ErrNotFound):
+			// Nothing is ready to play out yet.
+			return nil
+		case err != nil:
+			return err
+		}
+
+		return next.Process(out, attr)
 	})
 }
 

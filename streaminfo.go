@@ -25,6 +25,11 @@ type StreamInfo struct {
 	Channels                          uint16
 	SDPFmtpLine                       string
 	RTCPFeedback                      []RTCPFeedback
+	// Repair marks an incoming stream that carries repair packets, such as RTX or FEC,
+	// for another stream. A Chain built by a Registry binds it only to the interceptors
+	// placed before the NACK generator, which observe packets as they arrive; the packets
+	// rebuilt from it enter the media stream's chain through ProcessRecovered.
+	Repair bool
 }
 
 // RTCPFeedback signals the connection to use additional RTCP packet types.

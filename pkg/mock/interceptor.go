@@ -16,7 +16,7 @@ type Interceptor struct {
 	BindRTCPWriterFn     func(writer interceptor.RTCPWriter) interceptor.RTCPWriter
 	BindLocalStreamFn    func(i *interceptor.StreamInfo, writer interceptor.RTPWriter) interceptor.RTPWriter
 	UnbindLocalStreamFn  func(i *interceptor.StreamInfo)
-	BindRemoteStreamFn   func(i *interceptor.StreamInfo, reader interceptor.RTPReader) interceptor.RTPReader
+	BindRemoteStreamFn   func(i *interceptor.StreamInfo, next interceptor.RTPProcessor) interceptor.RTPProcessor
 	UnbindRemoteStreamFn func(i *interceptor.StreamInfo)
 	CloseFn              func() error
 }
@@ -59,13 +59,13 @@ func (i *Interceptor) UnbindLocalStream(info *interceptor.StreamInfo) {
 
 // BindRemoteStream implements Interceptor.
 func (i *Interceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	if i.BindRemoteStreamFn != nil {
-		return i.BindRemoteStreamFn(info, reader)
+		return i.BindRemoteStreamFn(info, next)
 	}
 
-	return reader
+	return next
 }
 
 // UnbindRemoteStream implements Interceptor.
@@ -99,9 +99,19 @@ type RTPReader struct {
 	ReadFn func([]byte, interceptor.Attributes) (int, interceptor.Attributes, error)
 }
 
+// RTPProcessor is a mock RTPProcessor.
+type RTPProcessor struct {
+	ProcessFn func([]byte, interceptor.Attributes) error
+}
+
 // Read implements RTPReader.
 func (r *RTPReader) Read(b []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
 	return r.ReadFn(b, attributes)
+}
+
+// Process implements RTPProcessor.
+func (r *RTPProcessor) Process(b []byte, attributes interceptor.Attributes) error {
+	return r.ProcessFn(b, attributes)
 }
 
 // RTCPWriter is a mock RTCPWriter.

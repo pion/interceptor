@@ -129,28 +129,23 @@ func (r *ReceiverInterceptor) loop(rtcpWriter interceptor.RTCPWriter) {
 // BindRemoteStream lets you modify any incoming RTP packets. It is called once for per RemoteStream.
 // The returned method will be called once per rtp packet.
 func (r *ReceiverInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	stream := newReceiverStream(info.SSRC, info.ClockRate)
 	r.streams.Store(info.SSRC, stream)
 
-	return interceptor.RTPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-		i, attr, err := reader.Read(b, a)
-		if err != nil {
-			return 0, nil, err
-		}
-
+	return interceptor.RTPProcessorFunc(func(b []byte, attr interceptor.Attributes) error {
 		if attr == nil {
 			attr = make(interceptor.Attributes)
 		}
-		header, err := attr.GetRTPHeader(b[:i])
+		header, err := attr.GetRTPHeader(b)
 		if err != nil {
-			return 0, nil, err
+			return err
 		}
 
 		stream.processRTP(r.now(), header)
 
-		return i, attr, nil
+		return next.Process(b, attr)
 	})
 }
 

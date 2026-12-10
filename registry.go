@@ -43,11 +43,8 @@ func (r *Registry) Add(f Factory) {
 
 // Build constructs a single Interceptor from a InterceptorRegistry.
 func (r *Registry) Build(id string) (Interceptor, error) {
-	if len(r.factories) == 0 {
-		return &NoOp{}, nil
-	}
-
 	interceptors := make([]Interceptor, 0, len(r.factories))
+	recoveryIndex := 0
 	for _, entry := range r.factories {
 		i, err := entry.factory.NewInterceptor(id)
 		if err != nil {
@@ -55,7 +52,11 @@ func (r *Registry) Build(id string) (Interceptor, error) {
 		}
 
 		interceptors = append(interceptors, i)
+		// Repaired RTP enters the incoming chain before the NACK generator.
+		if chainorder.Compare(entry.position, chainorder.NACKGenerator.Position().Before()) < 0 {
+			recoveryIndex++
+		}
 	}
 
-	return NewChain(interceptors), nil
+	return &Chain{interceptors: interceptors, recoveryIndex: recoveryIndex, recovery: true}, nil
 }

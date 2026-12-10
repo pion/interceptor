@@ -151,8 +151,8 @@ type packet struct {
 //
 //nolint:cyclop
 func (s *SenderInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	var hdrExtID uint8
 	for _, e := range info.RTPHeaderExtensions {
 		if e.URI == transportCCURI {
@@ -162,28 +162,23 @@ func (s *SenderInterceptor) BindRemoteStream(
 		}
 	}
 	if hdrExtID == 0 { // Don't try to read header extension if ID is 0, because 0 is an invalid extension ID
-		return reader
+		return next
 	}
 
-	return interceptor.RTPReaderFunc(
-		func(buf []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
-			i, attr, err := reader.Read(buf, attributes)
-			if err != nil {
-				return 0, nil, err
-			}
-
+	return interceptor.RTPProcessorFunc(
+		func(buf []byte, attr interceptor.Attributes) error {
 			if attr == nil {
 				attr = make(interceptor.Attributes)
 			}
-			header, err := attr.GetRTPHeader(buf[:i])
+			header, err := attr.GetRTPHeader(buf)
 			if err != nil {
-				return 0, nil, err
+				return err
 			}
 			var tccExt rtp.TransportCCExtension
 			if ext := header.GetExtension(hdrExtID); ext != nil {
 				err = tccExt.Unmarshal(ext)
 				if err != nil {
-					return 0, nil, err
+					return err
 				}
 
 				p := packet{
@@ -194,12 +189,12 @@ func (s *SenderInterceptor) BindRemoteStream(
 				}
 				select {
 				case <-s.close:
-					return 0, nil, errClosed
+					return errClosed
 				case s.packetChan <- p:
 				}
 			}
 
-			return i, attr, nil
+			return next.Process(buf, attr)
 		},
 	)
 }

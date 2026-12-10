@@ -14,7 +14,7 @@ import (
 //nolint:cyclop
 func TestInterceptor(t *testing.T) {
 	dummyRTPWriter := &RTPWriter{}
-	dummyRTPReader := &RTPReader{}
+	dummyRTPProcessor := &RTPProcessor{}
 	dummyRTCPWriter := &RTCPWriter{}
 	dummyRTCPReader := &RTCPReader{}
 	dummyStreamInfo := &interceptor.StreamInfo{}
@@ -36,8 +36,8 @@ func TestInterceptor(t *testing.T) {
 		)
 		testInterceptor.UnbindLocalStream(dummyStreamInfo)
 		assert.Equal(
-			t, dummyRTPReader, testInterceptor.BindRemoteStream(dummyStreamInfo, dummyRTPReader),
-			"Default BindRemoteStream should return given writer",
+			t, dummyRTPProcessor, testInterceptor.BindRemoteStream(dummyStreamInfo, dummyRTPProcessor),
+			"Default BindRemoteStream should return given processor",
 		)
 		testInterceptor.UnbindRemoteStream(dummyStreamInfo)
 		assert.NoError(t, testInterceptor.Close(), "Default Close should return nil")
@@ -71,10 +71,10 @@ func TestInterceptor(t *testing.T) {
 			UnbindLocalStreamFn: func(*interceptor.StreamInfo) {
 				atomic.AddUint32(&cntUnbindLocalStream, 1)
 			},
-			BindRemoteStreamFn: func(_ *interceptor.StreamInfo, reader interceptor.RTPReader) interceptor.RTPReader {
+			BindRemoteStreamFn: func(_ *interceptor.StreamInfo, next interceptor.RTPProcessor) interceptor.RTPProcessor {
 				atomic.AddUint32(&cntBindRemoteStream, 1)
 
-				return reader
+				return next
 			},
 			UnbindRemoteStreamFn: func(*interceptor.StreamInfo) {
 				atomic.AddUint32(&cntUnbindRemoteStream, 1)
@@ -100,8 +100,8 @@ func TestInterceptor(t *testing.T) {
 		)
 		testInterceptor.UnbindLocalStream(dummyStreamInfo)
 		assert.Equal(
-			t, dummyRTPReader, testInterceptor.BindRemoteStream(dummyStreamInfo, dummyRTPReader),
-			"Mocked BindRemoteStream should return given writer",
+			t, dummyRTPProcessor, testInterceptor.BindRemoteStream(dummyStreamInfo, dummyRTPProcessor),
+			"Mocked BindRemoteStream should return given processor",
 		)
 		testInterceptor.UnbindRemoteStream(dummyStreamInfo)
 		assert.NoError(t, testInterceptor.Close(), "Mocked Close should return nil")
