@@ -43,10 +43,6 @@ func (r *Registry) Add(f Factory) {
 
 // Build constructs a single Interceptor from a InterceptorRegistry.
 func (r *Registry) Build(id string) (Interceptor, error) {
-	if len(r.factories) == 0 {
-		return &NoOp{}, nil
-	}
-
 	interceptors := make([]Interceptor, 0, len(r.factories))
 	recoveryIndex := 0
 	for _, entry := range r.factories {
