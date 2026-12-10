@@ -7,6 +7,7 @@ import (
 	"errors"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 )
 
 var (
@@ -39,6 +40,11 @@ func NewReceiverInterceptor(opts ...ReceiverOption) (*ReceiverInterceptorFactory
 	return &ReceiverInterceptorFactory{opts: opts}, nil
 }
 
+// Position lets NACK and the jitter buffer see packets recovered from RED.
+func (*ReceiverInterceptorFactory) Position() interceptor.Position {
+	return chainorder.NACKGenerator.Position().Before()
+}
+
 // NewInterceptor constructs a new ReceiverInterceptor.
 func (factory *ReceiverInterceptorFactory) NewInterceptor(_ string) (interceptor.Interceptor, error) {
 	receiver := &ReceiverInterceptor{}
@@ -53,14 +59,14 @@ func (factory *ReceiverInterceptorFactory) NewInterceptor(_ string) (interceptor
 
 // BindRemoteStream unwraps RED packets when negotiated RED information is available.
 func (receiver *ReceiverInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, reader interceptor.RTPReader,
-) interceptor.RTPReader {
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	if !isOpusREDStream(info) {
-		return reader
+		return next
 	}
 
 	return &receiverStream{
-		reader:          reader,
+		next:            next,
 		ssrc:            info.SSRC,
 		opusPayloadType: info.PayloadType,
 		redPayloadType:  info.PayloadTypeForwardErrorCorrection,

@@ -5,8 +5,8 @@ package red
 
 import (
 	"fmt"
-	"io"
 	"maps"
+	"sync"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
@@ -20,13 +20,13 @@ type receiverOutput struct {
 }
 
 type receiverStream struct {
-	reader          interceptor.RTPReader
+	next            interceptor.RTPProcessor
 	ssrc            uint32
 	opusPayloadType uint8
 	redPayloadType  uint8
 	timestampStep   uint32
+	mu              sync.Mutex
 	history         receiveHistory
-	pending         []receiverOutput
 }
 
 type receiveHistoryEntry struct {
@@ -41,83 +41,79 @@ type receiveHistory struct {
 	received uint64 // Bit i records the packet at highest-i.
 }
 
-func (stream *receiverStream) Read(
-	buffer []byte, attributes interceptor.Attributes,
-) (int, interceptor.Attributes, error) {
-	for {
-		if len(stream.pending) > 0 {
-			return stream.emitPending(buffer)
-		}
-
-		n, receivedAttributes, ready, err := stream.readIncoming(buffer, attributes)
-		if err != nil || ready {
-			return n, receivedAttributes, err
-		}
-	}
-}
-
-func (stream *receiverStream) readIncoming(
-	buffer []byte, attributes interceptor.Attributes,
-) (int, interceptor.Attributes, bool, error) {
-	readAttributes := maps.Clone(attributes)
-	readAttributes.SetRTPHeader(nil)
-	n, receivedAttributes, err := stream.reader.Read(buffer, readAttributes)
+func (stream *receiverStream) Process(raw []byte, attributes interceptor.Attributes) error {
+	header, err := attributes.GetRTPHeader(raw)
 	if err != nil {
-		return n, receivedAttributes, false, err
-	}
-
-	header, err := receivedAttributes.GetRTPHeader(buffer[:n])
-	if err != nil {
-		return 0, receivedAttributes, false, err
+		return err
 	}
 	if header.SSRC != stream.ssrc {
-		return n, receivedAttributes, true, nil
+		return stream.next.Process(raw, attributes)
 	}
 	if header.Padding {
 		var packet rtp.Packet
-		if err := packet.Unmarshal(buffer[:n]); err != nil {
-			return 0, receivedAttributes, false, err
+		if err = packet.Unmarshal(raw); err != nil {
+			return err
 		}
 		if len(packet.Payload) == 0 {
-			position := stream.history.position(packet.SequenceNumber)
-			if !stream.history.stale(position, position) {
-				stream.history.commit(position, 0, false, nil)
-			}
+			stream.recordPacket(header, false)
 
-			return 0, receivedAttributes, false, nil
+			return nil
 		}
 	}
 	if header.PayloadType == stream.redPayloadType {
-		return stream.readRED(buffer[:n], receivedAttributes)
+		return stream.processRED(raw, attributes)
+	}
+	if stream.recordPacket(header, header.PayloadType == stream.opusPayloadType) {
+		return stream.next.Process(raw, attributes)
 	}
 
-	return stream.readPlain(n, receivedAttributes, header)
+	return nil
 }
 
-func (stream *receiverStream) readPlain(
-	n int, attributes interceptor.Attributes, header *rtp.Header,
-) (int, interceptor.Attributes, bool, error) {
+func (stream *receiverStream) processRED(raw []byte, attributes interceptor.Attributes) error {
+	outputs, err := stream.decodeRED(raw, attributes)
+	if err != nil {
+		return err
+	}
+	// Each output is a separate media packet. Deliver the remaining packets
+	// even if a downstream processor rejects an earlier one.
+	for _, output := range outputs {
+		if nextErr := stream.next.Process(output.raw, output.attributes); err == nil {
+			err = nextErr
+		}
+	}
+
+	return err
+}
+
+func (stream *receiverStream) recordPacket(header *rtp.Header, media bool) bool {
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
+
 	position := stream.history.position(header.SequenceNumber)
 	if stream.history.stale(position, position) || stream.history.contains(position) {
-		return 0, attributes, false, nil
+		return false
 	}
 
-	stream.history.commit(position, header.Timestamp, header.PayloadType == stream.opusPayloadType, nil)
+	stream.history.commit(position, header.Timestamp, media, nil)
 
-	return n, attributes, true, nil
+	return true
 }
 
-func (stream *receiverStream) readRED(
+func (stream *receiverStream) decodeRED(
 	raw []byte, attributes interceptor.Attributes,
-) (int, interceptor.Attributes, bool, error) {
+) ([]receiverOutput, error) {
 	packet, redPayload, err := parseREDPacket(raw, stream.opusPayloadType)
 	if err != nil {
-		return 0, attributes, false, err
+		return nil, err
 	}
+
+	stream.mu.Lock()
+	defer stream.mu.Unlock()
 
 	position := stream.history.position(packet.SequenceNumber)
 	if stream.history.stale(position, position) {
-		return 0, attributes, false, nil
+		return nil, nil
 	}
 
 	outputs, recoveredSequences, err := stream.buildOutputs(
@@ -128,32 +124,13 @@ func (stream *receiverStream) readRED(
 		!stream.history.contains(position),
 	)
 	if err != nil {
-		return 0, attributes, false, err
+		return nil, err
 	}
-	if len(outputs) == 0 {
-		return 0, attributes, false, nil
-	}
-
-	stream.history.commit(position, packet.Timestamp, true, recoveredSequences)
-	stream.pending = outputs
-
-	return 0, attributes, false, nil
-}
-
-func (stream *receiverStream) emitPending(buffer []byte) (int, interceptor.Attributes, error) {
-	output := stream.pending[0]
-	if len(buffer) < len(output.raw) {
-		return 0, output.attributes, io.ErrShortBuffer
+	if len(outputs) != 0 {
+		stream.history.commit(position, packet.Timestamp, true, recoveredSequences)
 	}
 
-	copy(buffer, output.raw)
-	stream.pending[0] = receiverOutput{}
-	stream.pending = stream.pending[1:]
-	if len(stream.pending) == 0 {
-		stream.pending = nil
-	}
-
-	return len(output.raw), output.attributes, nil
+	return outputs, nil
 }
 
 func (stream *receiverStream) buildOutputs(

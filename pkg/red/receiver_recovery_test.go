@@ -6,6 +6,7 @@ package red
 import (
 	"io"
 	"testing"
+	"time"
 
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
@@ -48,32 +49,6 @@ func makePlainPacket(sequenceNumber uint16, timestamp uint32, payload []byte) rt
 	}
 }
 
-func readerForPackets(t *testing.T, packets ...rtp.Packet) *queuedRTPReader {
-	t.Helper()
-
-	results := make([]readerResult, 0, len(packets))
-	for _, packet := range packets {
-		results = append(results, readerResult{raw: marshalPacket(t, packet)})
-	}
-
-	return &queuedRTPReader{results: results}
-}
-
-func readOutputPacket(
-	t *testing.T, reader interceptor.RTPReader,
-) (rtp.Packet, interceptor.Attributes) {
-	t.Helper()
-
-	buffer := make([]byte, 1500)
-	n, attributes, err := reader.Read(buffer, interceptor.Attributes{})
-	require.NoError(t, err)
-
-	var packet rtp.Packet
-	require.NoError(t, packet.Unmarshal(buffer[:n]))
-
-	return packet, attributes
-}
-
 func TestReceiverInterceptorRecoversMissingPacketsInOrder(t *testing.T) {
 	outerHeader := rtp.Header{
 		Version:        2,
@@ -89,15 +64,21 @@ func TestReceiverInterceptorRecoversMissingPacketsInOrder(t *testing.T) {
 		{PayloadType: testOpusPayloadType, TimestampOffset: 960, Payload: []byte{0x02}},
 	}, []byte{0x03})
 	inputAttributes := interceptor.Attributes{"arrival": "packet-3"}
-	downstream := &queuedRTPReader{results: []readerResult{{
-		raw:        marshalPacket(t, redPacket),
-		attributes: inputAttributes,
-	}}}
-	reader := newTestReceiver(t, opusStreamInfo(), downstream)
+	var outputs capturedPackets
+	// An RTX-repaired RED carrier enters the registry chain at ProcessRecovered.
+	receiver, err := NewReceiverInterceptor(ReceiverPacketDuration(20 * time.Millisecond))
+	require.NoError(t, err)
+	var registry interceptor.Registry
+	registry.Add(receiver)
+	chain, err := registry.Build("")
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, chain.Close()) })
+	processor, ok := chain.BindRemoteStream(opusStreamInfo(), &outputs).(interceptor.RTPRecoveryProcessor)
+	require.True(t, ok)
+	require.NoError(t, processor.ProcessRecovered(marshalPacket(t, redPacket), inputAttributes))
+	require.Len(t, outputs, 3)
 
-	first, firstAttributes := readOutputPacket(t, reader)
-	second, secondAttributes := readOutputPacket(t, reader)
-	third, thirdAttributes := readOutputPacket(t, reader)
+	first, second, third := outputs[0].packet, outputs[1].packet, outputs[2].packet
 
 	assert.Equal(t, []uint16{1, 2, 3}, []uint16{
 		first.SequenceNumber,
@@ -127,11 +108,8 @@ func TestReceiverInterceptorRecoversMissingPacketsInOrder(t *testing.T) {
 	assert.True(t, third.Extension)
 	assert.Equal(t, outerHeader.CSRC, third.CSRC)
 
-	for index, attributes := range []interceptor.Attributes{
-		firstAttributes,
-		secondAttributes,
-		thirdAttributes,
-	} {
+	for index, output := range outputs {
+		attributes := output.attributes
 		assert.Equal(t, "packet-3", attributes.Get("arrival"))
 		cachedHeader, err := attributes.GetRTPHeader(nil)
 		require.NoError(t, err)
@@ -180,38 +158,27 @@ func TestReceiverInterceptorHistory(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			reader := newTestReceiver(t, opusStreamInfo(), readerForPackets(t, test.incoming...))
-			assertTimestampOutputs(t, reader, test.expected...)
+			assertTimestampOutputs(t, test.incoming, test.expected, ReceiverPacketDuration(20*time.Millisecond))
 		})
 	}
 }
 
-func TestReceiverInterceptorKeepsQueuedPacketAfterShortBuffer(t *testing.T) {
-	redPacket := makeREDPacket(t, rtp.Header{
-		Version:        2,
-		SequenceNumber: 2,
-		Timestamp:      1_920,
-		SSRC:           testSSRC,
-	}, []Block{{
-		PayloadType:     testOpusPayloadType,
-		TimestampOffset: 960,
-		Payload:         []byte{0x01},
-	}}, make([]byte, 50))
-	downstream := readerForPackets(t, redPacket)
-	reader := newTestReceiver(t, opusStreamInfo(), downstream)
+func TestReceiverInterceptorPreservesDownstreamError(t *testing.T) {
+	var outputs capturedPackets
+	next := interceptor.RTPProcessorFunc(func(raw []byte, attributes interceptor.Attributes) error {
+		if err := outputs.Process(raw, attributes); err != nil {
+			return err
+		}
+		if len(outputs) == 1 {
+			return io.ErrShortBuffer
+		}
 
-	first, _ := readOutputPacket(t, reader)
-	assert.Equal(t, uint16(1), first.SequenceNumber)
-	assert.Empty(t, downstream.results, "the RED packet should be read only once")
-
-	n, attributes, err := reader.Read(make([]byte, 20), interceptor.Attributes{})
-	assert.Zero(t, n)
-	assert.ErrorIs(t, err, io.ErrShortBuffer)
-	cachedHeader, cacheErr := attributes.GetRTPHeader(nil)
-	require.NoError(t, cacheErr)
-	assert.Equal(t, uint16(2), cachedHeader.SequenceNumber)
-
-	second, _ := readOutputPacket(t, reader)
-	assert.Equal(t, uint16(2), second.SequenceNumber)
-	assert.Len(t, second.Payload, 50)
+		return nil
+	})
+	processor := newTestReceiver(t, opusStreamInfo(), next)
+	packet := timestampREDPacket(t, 2, 1_920, timestampBlock(960, 1))
+	assert.ErrorIs(t, processor.Process(marshalPacket(t, packet), nil), io.ErrShortBuffer)
+	require.Len(t, outputs, 2)
+	assert.Equal(t, uint16(1), outputs[0].packet.SequenceNumber)
+	assert.Equal(t, uint16(2), outputs[1].packet.SequenceNumber)
 }

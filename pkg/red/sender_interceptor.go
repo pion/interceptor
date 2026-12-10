@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtp"
 )
 
@@ -59,6 +60,11 @@ func NewSenderInterceptor(opts ...SenderOption) (*SenderInterceptorFactory, erro
 	}
 
 	return &SenderInterceptorFactory{maxPacketSize: sender.maxPacketSize}, nil
+}
+
+// Position lets the NACK responder cache the encoded packet for retransmission.
+func (*SenderInterceptorFactory) Position() interceptor.Position {
+	return chainorder.NACKResponder.Position().After()
 }
 
 // NewInterceptor constructs a new SenderInterceptor.

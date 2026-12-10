@@ -4,8 +4,7 @@
 package red
 
 import (
-	"errors"
-	"io"
+	"bytes"
 	"testing"
 	"time"
 
@@ -15,42 +14,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var errTestRead = errors.New("read failed")
-
-type readerResult struct {
-	raw        []byte
+type capturedPacket struct {
+	packet     rtp.Packet
 	attributes interceptor.Attributes
-	err        error
 }
 
-type queuedRTPReader struct {
-	results []readerResult
-}
+type capturedPackets []capturedPacket
 
-func (reader *queuedRTPReader) Read(
-	buffer []byte, _ interceptor.Attributes,
-) (int, interceptor.Attributes, error) {
-	if len(reader.results) == 0 {
-		return 0, nil, io.EOF
+func (packets *capturedPackets) Process(raw []byte, attributes interceptor.Attributes) error {
+	var packet rtp.Packet
+	if err := packet.Unmarshal(bytes.Clone(raw)); err != nil {
+		return err
 	}
+	*packets = append(*packets, capturedPacket{packet: packet, attributes: attributes})
 
-	result := reader.results[0]
-	reader.results = reader.results[1:]
-	if result.err != nil {
-		return 0, result.attributes, result.err
-	}
-	if len(buffer) < len(result.raw) {
-		return 0, result.attributes, io.ErrShortBuffer
-	}
-
-	copy(buffer, result.raw)
-
-	return len(result.raw), result.attributes, nil
+	return nil
 }
 
 func newTestReceiver(
-	t *testing.T, info *interceptor.StreamInfo, downstream interceptor.RTPReader,
-) interceptor.RTPReader {
+	t *testing.T, info *interceptor.StreamInfo, downstream interceptor.RTPProcessor,
+) interceptor.RTPProcessor {
 	t.Helper()
 
 	// These synthetic fixtures declare continuous 20 ms packetization.
@@ -58,8 +41,8 @@ func newTestReceiver(
 }
 
 func newTestReceiverWithOptions(
-	tb testing.TB, info *interceptor.StreamInfo, downstream interceptor.RTPReader, opts ...ReceiverOption,
-) interceptor.RTPReader {
+	tb testing.TB, info *interceptor.StreamInfo, downstream interceptor.RTPProcessor, opts ...ReceiverOption,
+) interceptor.RTPProcessor {
 	tb.Helper()
 
 	factory, err := NewReceiverInterceptor(opts...)
@@ -108,32 +91,8 @@ func TestReceiverInterceptorConsumesPaddingOnlyPackets(t *testing.T) {
 	media := timestampREDPacket(t, 2, 960)
 	opusPadding := paddingOnlyPacket(4, 1_920, 1)
 	opusPadding.PayloadType = testOpusPayloadType
-	downstream := readerForPackets(t, paddingOnlyPacket(1, 960, 50), media, opusPadding)
-	reader := newTestReceiverWithOptions(t, opusStreamInfo(), downstream)
-
-	assertTimestampOutputs(t, reader, makePlainPacket(2, 960, []byte{2}))
-}
-
-func TestReceiverInterceptorPreservesReadErrors(t *testing.T) {
-	tests := []struct {
-		name    string
-		padding []rtp.Packet
-	}{
-		{name: "BeforePadding"},
-		{name: "AfterREDPadding", padding: []rtp.Packet{paddingOnlyPacket(1, 960, 50)}},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			downstream := readerForPackets(t, test.padding...)
-			downstream.results = append(downstream.results, readerResult{err: errTestRead})
-			reader := newTestReceiver(t, opusStreamInfo(), downstream)
-
-			n, _, err := reader.Read(make([]byte, 1500), interceptor.Attributes{})
-			assert.Zero(t, n)
-			assert.ErrorIs(t, err, errTestRead)
-			assert.Empty(t, downstream.results)
-		})
-	}
+	assertTimestampOutputs(t, []rtp.Packet{paddingOnlyPacket(1, 960, 50), media, opusPadding},
+		[]rtp.Packet{makePlainPacket(2, 960, []byte{2})})
 }
 
 func TestReceiverInterceptorPassesThroughAnotherSSRC(t *testing.T) {
@@ -142,14 +101,13 @@ func TestReceiverInterceptorPassesThroughAnotherSSRC(t *testing.T) {
 	packet.SSRC++
 	raw := marshalPacket(t, packet)
 	attributes := interceptor.Attributes{"custom": "value"}
-	downstream := &queuedRTPReader{results: []readerResult{{raw: raw, attributes: attributes}}}
-	reader := newTestReceiver(t, opusStreamInfo(), downstream)
+	var outputs capturedPackets
+	processor := newTestReceiver(t, opusStreamInfo(), &outputs)
 
-	buffer := make([]byte, 1500)
-	n, outputAttributes, err := reader.Read(buffer, nil)
-	require.NoError(t, err)
-	assert.Equal(t, raw, buffer[:n])
-	assert.Equal(t, "value", outputAttributes.Get("custom"))
+	require.NoError(t, processor.Process(raw, attributes))
+	require.Len(t, outputs, 1)
+	assert.Equal(t, raw, marshalPacket(t, outputs[0].packet))
+	assert.Equal(t, "value", outputs[0].attributes.Get("custom"))
 }
 
 func TestReceiverInterceptorRejectsInvalidPackets(t *testing.T) {
@@ -205,13 +163,11 @@ func TestReceiverInterceptorRejectsInvalidPackets(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			downstream := &queuedRTPReader{results: []readerResult{
-				{raw: test.raw}, {raw: marshalPacket(t, validPacket)},
-			}}
-			reader := newTestReceiver(t, opusStreamInfo(), downstream)
+			var outputs capturedPackets
+			processor := newTestReceiver(t, opusStreamInfo(), &outputs)
 
-			n, _, err := reader.Read(make([]byte, 1500), interceptor.Attributes{})
-			assert.Zero(t, n)
+			err := processor.Process(test.raw, nil)
+			assert.Empty(t, outputs)
 			if test.err != nil {
 				assert.ErrorIs(t, err, test.err)
 			} else {
@@ -219,11 +175,12 @@ func TestReceiverInterceptorRejectsInvalidPackets(t *testing.T) {
 				assert.NotErrorIs(t, err, errInvalidREDPayload)
 			}
 
-			packet, _ := readOutputPacket(t, reader)
+			require.NoError(t, processor.Process(marshalPacket(t, validPacket), nil))
+			require.Len(t, outputs, 1)
+			packet := outputs[0].packet
 			assert.Equal(t, uint16(2), packet.SequenceNumber)
 			assert.Equal(t, testOpusPayloadType, packet.PayloadType)
 			assert.Equal(t, []byte{2}, packet.Payload)
-			assert.Empty(t, downstream.results)
 		})
 	}
 }
@@ -247,8 +204,8 @@ func TestInterceptorsBypassIneligibleStreams(t *testing.T) {
 			writer := &capturedWriter{}
 			assert.Same(t, writer, newTestSender(t, info, writer))
 
-			reader := &queuedRTPReader{}
-			assert.Same(t, reader, newTestReceiverWithOptions(t, info, reader))
+			var outputs capturedPackets
+			assert.Same(t, &outputs, newTestReceiverWithOptions(t, info, &outputs))
 		})
 	}
 }

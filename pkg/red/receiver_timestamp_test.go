@@ -4,13 +4,12 @@
 package red
 
 import (
-	"io"
 	"testing"
 	"time"
 
-	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func timestampREDPacket(t *testing.T, sequence uint16, timestamp uint32, blocks ...Block) rtp.Packet {
@@ -28,11 +27,19 @@ func timestampBlock(offset uint16, payload byte) Block {
 	return Block{PayloadType: testOpusPayloadType, TimestampOffset: offset, Payload: []byte{payload}}
 }
 
-func assertTimestampOutputs(t *testing.T, reader interceptor.RTPReader, expected ...rtp.Packet) {
+func assertTimestampOutputs(t *testing.T, input, expected []rtp.Packet, options ...ReceiverOption) {
 	t.Helper()
 
-	for _, want := range expected {
-		got, attributes := readOutputPacket(t, reader)
+	var outputs capturedPackets
+	processor := newTestReceiverWithOptions(t, opusStreamInfo(), &outputs, options...)
+	for _, packet := range input {
+		require.NoError(t, processor.Process(marshalPacket(t, packet), nil))
+	}
+
+	require.Len(t, outputs, len(expected))
+	for index, want := range expected {
+		got := outputs[index].packet
+		attributes := outputs[index].attributes
 		assert.Equal(t, want.SequenceNumber, got.SequenceNumber)
 		assert.Equal(t, want.Timestamp, got.Timestamp)
 		assert.Equal(t, want.Payload, got.Payload)
@@ -44,10 +51,6 @@ func assertTimestampOutputs(t *testing.T, reader interceptor.RTPReader, expected
 			assert.Equal(t, got.Timestamp, header.Timestamp)
 		}
 	}
-
-	n, _, err := reader.Read(make([]byte, 1500), nil)
-	assert.Zero(t, n)
-	assert.ErrorIs(t, err, io.EOF)
 }
 
 type timestampRecoveryTest struct {
@@ -61,8 +64,7 @@ func runTimestampRecoveryTests(t *testing.T, tests []timestampRecoveryTest, opti
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			reader := newTestReceiverWithOptions(t, opusStreamInfo(), readerForPackets(t, test.input...), options...)
-			assertTimestampOutputs(t, reader, test.expected...)
+			assertTimestampOutputs(t, test.input, test.expected, options...)
 		})
 	}
 }
