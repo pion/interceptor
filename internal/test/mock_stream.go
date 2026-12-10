@@ -19,7 +19,6 @@ type MockStream struct {
 
 	rtcpReader   interceptor.RTCPReader
 	rtcpWriter   interceptor.RTCPWriter
-	rtpReader    interceptor.RTPReader
 	rtpProcessor interceptor.RTPProcessor
 	rtpWriter    interceptor.RTPWriter
 
@@ -97,32 +96,18 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 			},
 		),
 	)
-	// Bind rtpReader to the remote stream
-	mockStream.rtpReader = interceptor.RTPReaderFunc(
-		func(b []byte, attrs interceptor.Attributes) (int, interceptor.Attributes, error) {
-			p, ok := <-mockStream.rtpIn
-			if !ok {
-				return 0, nil, io.EOF
-			}
-
-			marshaled, err := p.Marshal()
-			if err != nil {
-				return 0, nil, io.EOF
-			} else if len(marshaled) > len(b) {
-				return 0, nil, io.ErrShortBuffer
-			}
-
-			copy(b, marshaled)
-
-			return len(marshaled), attrs, err
-		},
-	)
-
-	// Bind rtpProcessor to process RTP packets and pass them to rtpWriter
+	// Packets that leave the interceptors are delivered to ReadRTP.
 	mockStream.rtpProcessor = i.BindRemoteStream(
 		info, interceptor.RTPProcessorFunc(
-			func(i int, b []byte, attrs interceptor.Attributes) (int, interceptor.Attributes, error) {
-				return i, attrs, nil
+			func(b []byte, _ interceptor.Attributes) error {
+				p := &rtp.Packet{}
+				if err := p.Unmarshal(b); err != nil {
+					return err
+				}
+				// b is only valid during the call.
+				mockStream.rtpInModified <- RTPWithError{Packet: p.Clone()}
+
+				return nil
 			},
 		),
 	)
@@ -150,32 +135,16 @@ func NewMockStream(info *interceptor.StreamInfo, i interceptor.Interceptor) *Moc
 		}
 	}()
 	go func() {
-		buf := make([]byte, 1500)
-		for {
-			i, attrs, err := mockStream.rtpReader.Read(buf, interceptor.Attributes{})
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					mockStream.rtpInModified <- RTPWithError{Err: err}
-				}
-
-				return
+		for p := range mockStream.rtpIn {
+			marshaled, err := p.Marshal()
+			if err == nil {
+				err = mockStream.rtpProcessor.Process(marshaled, interceptor.Attributes{})
 			}
-
-			// Process the RTP packet through the interceptor pipeline
-			i, _, err = mockStream.rtpProcessor.Process(i, buf, attrs)
 			if err != nil {
-				continue
-			}
-
-			p := &rtp.Packet{}
-			if err := p.Unmarshal(buf[:i]); err != nil {
 				mockStream.rtpInModified <- RTPWithError{Err: err}
-
-				return
 			}
-
-			mockStream.rtpInModified <- RTPWithError{Packet: p}
 		}
+		mockStream.rtpInModified <- RTPWithError{Err: io.EOF}
 	}()
 
 	return mockStream

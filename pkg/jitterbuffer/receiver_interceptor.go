@@ -4,6 +4,8 @@
 package jitterbuffer
 
 import (
+	"errors"
+	"slices"
 	"sync"
 
 	"github.com/pion/interceptor"
@@ -74,7 +76,7 @@ func NewInterceptor(opts ...ReceiverInterceptorOption) (*InterceptorFactory, err
 // BindRemoteStream lets you modify any incoming RTP packets. It is called once for per RemoteStream.
 // The returned method will be called once per rtp packet.
 func (i *ReceiverInterceptor) BindRemoteStream(
-	info *interceptor.StreamInfo, processor interceptor.RTPProcessor,
+	info *interceptor.StreamInfo, next interceptor.RTPProcessor,
 ) interceptor.RTPProcessor {
 	opts := append([]Option{WithClockRate(info.ClockRate)}, i.bufferOptions...)
 	if i.registerBitrate != nil {
@@ -96,32 +98,41 @@ func (i *ReceiverInterceptor) BindRemoteStream(
 		})
 	}
 
-	return interceptor.RTPProcessorFunc(func(n int, b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-		buf := make([]byte, len(b))
-		copy(buf, b)
-		n, attr, err := processor.Process(n, buf, a)
-		if err != nil {
-			return n, attr, err
-		}
+	return interceptor.RTPProcessorFunc(func(b []byte, attr interceptor.Attributes) error {
 		packet := &rtp.Packet{}
-		if err = packet.Unmarshal(buf[:n]); err != nil {
-			return 0, nil, err
+		// The buffer keeps the packet, and b is only valid during this call.
+		if err := packet.Unmarshal(slices.Clone(b)); err != nil {
+			return err
 		}
+
+		arrived := packet.SequenceNumber
+
 		i.m.Lock()
-		defer i.m.Unlock()
 		buffer.Push(packet)
 		rPacket, err := buffer.popRetainable()
-		if err != nil {
-			return 0, attr, err
+		var out []byte
+		samePacket := false
+		if err == nil {
+			samePacket = rPacket.Header().SequenceNumber == arrived
+			out, err = (&rtp.Packet{Header: *rPacket.Header(), Payload: rPacket.Payload()}).Marshal()
+			rPacket.Release()
 		}
-		out := rtp.Packet{
-			Header:  *rPacket.Header(),
-			Payload: rPacket.Payload(),
-		}
-		nlen, err := out.MarshalTo(b)
-		rPacket.Release()
+		i.m.Unlock()
 
-		return nlen, attr, err
+		switch {
+		case errors.Is(err, ErrPopWhileBuffering) || errors.Is(err, ErrNotFound):
+			// Nothing is ready to play out yet.
+			return nil
+		case err != nil:
+			return err
+		}
+
+		// attr describes the packet that arrived, which is not necessarily the one played out.
+		if !samePacket {
+			attr = make(interceptor.Attributes)
+		}
+
+		return next.Process(out, attr)
 	})
 }
 

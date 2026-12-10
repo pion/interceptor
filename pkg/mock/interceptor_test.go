@@ -71,10 +71,10 @@ func TestInterceptor(t *testing.T) {
 			UnbindLocalStreamFn: func(*interceptor.StreamInfo) {
 				atomic.AddUint32(&cntUnbindLocalStream, 1)
 			},
-			BindRemoteStreamFn: func(_ *interceptor.StreamInfo, reader interceptor.RTPProcessor) interceptor.RTPProcessor {
+			BindRemoteStreamFn: func(_ *interceptor.StreamInfo, next interceptor.RTPProcessor) interceptor.RTPProcessor {
 				atomic.AddUint32(&cntBindRemoteStream, 1)
 
-				return reader
+				return next
 			},
 			UnbindRemoteStreamFn: func(*interceptor.StreamInfo) {
 				atomic.AddUint32(&cntUnbindRemoteStream, 1)

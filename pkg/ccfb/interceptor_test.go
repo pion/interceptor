@@ -304,8 +304,8 @@ func TestReadAfterClose(t *testing.T) {
 	assert.NoError(t, err)
 
 	processor := intcp.BindRemoteStream(&interceptor.StreamInfo{SSRC: 123456}, interceptor.RTPProcessorFunc(
-		func(n int, _ []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
-			return n, a, nil
+		func([]byte, interceptor.Attributes) error {
+			return nil
 		},
 	))
 
@@ -314,7 +314,7 @@ func TestReadAfterClose(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _, err := processor.Process(len(raw), raw, nil)
+		err := processor.Process(raw, nil)
 		assert.ErrorIs(t, err, errClosed)
 	}()
 

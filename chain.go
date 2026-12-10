@@ -6,6 +6,9 @@ package interceptor
 // Chain is an interceptor that runs all child interceptors in order.
 type Chain struct {
 	interceptors []Interceptor
+	// recoveryIndex is the number of interceptors that observe incoming RTP before repair.
+	// Recovered RTP enters the incoming chain after them.
+	recoveryIndex int
 }
 
 // NewChain returns a new Chain interceptor.
@@ -51,14 +54,33 @@ func (i *Chain) UnbindLocalStream(ctx *StreamInfo) {
 }
 
 // BindRemoteStream lets you modify any incoming RTP packets.
-// It is called once for per RemoteStream. The returned method
-// will be called once per rtp packet.
-func (i *Chain) BindRemoteStream(ctx *StreamInfo, processor RTPProcessor) RTPProcessor {
-	for _, interceptor := range i.interceptors {
-		processor = interceptor.BindRemoteStream(ctx, processor)
+// It is called once for per RemoteStream. The returned processor is an
+// RTPRecoveryProcessor: Process runs every interceptor, from the network toward
+// the application, and ProcessRecovered skips the interceptors placed before the
+// NACK generator, which already observed the repair packet on arrival.
+func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcessor {
+	// Bind from the application end, so each interceptor gets the one after it.
+	for idx := len(i.interceptors) - 1; idx >= i.recoveryIndex; idx-- {
+		next = i.interceptors[idx].BindRemoteStream(ctx, next)
+	}
+	recovered := next
+	for idx := i.recoveryIndex - 1; idx >= 0; idx-- {
+		next = i.interceptors[idx].BindRemoteStream(ctx, next)
 	}
 
-	return processor
+	return &chainProcessor{arrival: next, recovered: recovered}
+}
+
+type chainProcessor struct {
+	arrival, recovered RTPProcessor
+}
+
+func (p *chainProcessor) Process(packet []byte, attributes Attributes) error {
+	return p.arrival.Process(packet, attributes)
+}
+
+func (p *chainProcessor) ProcessRecovered(packet []byte, attributes Attributes) error {
+	return p.recovered.Process(packet, attributes)
 }
 
 // UnbindRemoteStream is called when the Stream is removed. It can be used to clean up any data related to that track.

@@ -6,6 +6,7 @@ package interceptor
 import (
 	"testing"
 
+	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
@@ -161,4 +162,82 @@ func TestAttributesGetRTCPPackets(t *testing.T) {
 			})
 		}
 	})
+}
+
+type bindRemoteStreamFunc func(*StreamInfo, RTPProcessor) RTPProcessor
+
+type testRemoteInterceptor struct {
+	NoOp
+	bind bindRemoteStreamFunc
+}
+
+func (i *testRemoteInterceptor) BindRemoteStream(info *StreamInfo, next RTPProcessor) RTPProcessor {
+	return i.bind(info, next)
+}
+
+type testPositionedFactory struct {
+	at   Position
+	bind bindRemoteStreamFunc
+}
+
+func (f *testPositionedFactory) NewInterceptor(string) (Interceptor, error) {
+	return &testRemoteInterceptor{bind: f.bind}, nil
+}
+
+func (f *testPositionedFactory) Position() Position { return f.at }
+
+func TestChainRecoveredEntrySkipsArrivalObservers(t *testing.T) {
+	var seen []string
+	observe := func(name string) bindRemoteStreamFunc {
+		return func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+			return RTPProcessorFunc(func(b []byte, a Attributes) error {
+				seen = append(seen, name)
+
+				return next.Process(b, a)
+			})
+		}
+	}
+
+	registry := &Registry{}
+	for _, observer := range []struct {
+		name string
+		at   Position
+	}{
+		{"application", PositionApplication},
+		{"jitterbuffer", chainorder.JitterBuffer.Position()},
+		{"nack", chainorder.NACKGenerator.Position()},
+		{"before-nack", chainorder.NACKGenerator.Position().Before()},
+		{"receiver-report", chainorder.ReceiverReport.Position()},
+		{"ccfb", chainorder.CCFBSender.Position()},
+		{"twcc", chainorder.TWCCSender.Position()},
+		{"stats", chainorder.Stats.Position()},
+		{"network", PositionNetwork},
+	} {
+		registry.Add(&testPositionedFactory{at: observer.at, bind: observe(observer.name)})
+	}
+	chain, err := registry.Build("")
+	assert.NoError(t, err)
+
+	var delivered []Attributes
+	bound := chain.BindRemoteStream(&StreamInfo{SSRC: 1}, RTPProcessorFunc(
+		func(_ []byte, a Attributes) error {
+			delivered = append(delivered, a)
+
+			return nil
+		},
+	))
+	processor, ok := bound.(RTPRecoveryProcessor)
+	assert.True(t, ok)
+
+	assert.NoError(t, processor.Process(make([]byte, 12), nil))
+	assert.Equal(t, []string{
+		"network", "stats", "twcc", "ccfb", "receiver-report",
+		"before-nack", "nack", "jitterbuffer", "application",
+	}, seen)
+
+	seen = nil
+	assert.NoError(t, processor.ProcessRecovered(make([]byte, 12), Attributes{"key": "value"}))
+	assert.Equal(t, []string{"before-nack", "nack", "jitterbuffer", "application"}, seen)
+	assert.Len(t, delivered, 2)
+	assert.Equal(t, "value", delivered[1].Get("key"))
 }

@@ -59,8 +59,8 @@ func receiveRoutine() {
 			RTCPFeedback: []interceptor.RTCPFeedback{{Type: "nack", Parameter: ""}},
 		},
 		interceptor.RTPProcessorFunc(
-			func(i int, b []byte, _ interceptor.Attributes) (int, interceptor.Attributes, error) {
-				return i, nil, nil
+			func([]byte, interceptor.Attributes) error {
+				return nil
 			},
 		),
 	)
@@ -73,7 +73,7 @@ func receiveRoutine() {
 
 		log.Println("Received RTP")
 
-		if _, _, err = streamProcessor.Process(i, buffer, nil); err != nil {
+		if err = streamProcessor.Process(buffer[:i], nil); err != nil {
 			panic(err)
 		}
 
