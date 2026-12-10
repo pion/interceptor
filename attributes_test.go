@@ -22,7 +22,7 @@ func TestAttributesGetRTPHeader(t *testing.T) {
 	})
 
 	t.Run("InvalidType", func(t *testing.T) {
-		attributes := Attributes{rtpHeaderKey: &rtp.Header{}}
+		attributes := Attributes{rtpHeaderKey: "invalid"}
 		_, err := attributes.GetRTPHeader(make([]byte, 12))
 		assert.ErrorIs(t, err, errInvalidType)
 	})
@@ -134,6 +134,51 @@ func TestAttributesGetRTPHeader(t *testing.T) {
 				assert.Equal(t, &pkt.Header, header)
 			})
 		}
+	})
+}
+
+func TestAttributesSetRTPHeader(t *testing.T) {
+	t.Run("SetAndReplace", func(t *testing.T) {
+		attributes := Attributes{}
+		first := &rtp.Header{PayloadType: 111}
+		second := &rtp.Header{PayloadType: 63}
+
+		attributes.SetRTPHeader(first)
+		header, err := attributes.GetRTPHeader(nil)
+		assert.NoError(t, err)
+		assert.Same(t, first, header)
+
+		attributes.SetRTPHeader(second)
+		header, err = attributes.GetRTPHeader(nil)
+		assert.NoError(t, err)
+		assert.Same(t, second, header)
+
+		raw, err := first.Marshal()
+		assert.NoError(t, err)
+		header, err = attributes.GetRTPHeader(raw)
+		assert.NoError(t, err)
+		assert.Equal(t, first, header)
+	})
+
+	t.Run("Clear", func(t *testing.T) {
+		attributes := Attributes{}
+		attributes.SetRTPHeader(&rtp.Header{PayloadType: 63})
+		attributes.SetRTPHeader(nil)
+
+		expected := &rtp.Header{Version: 2, PayloadType: 111}
+		raw, err := expected.Marshal()
+		assert.NoError(t, err)
+		header, err := attributes.GetRTPHeader(raw)
+		assert.NoError(t, err)
+		assert.Equal(t, expected, header)
+	})
+
+	t.Run("NilAttributes", func(t *testing.T) {
+		var attributes Attributes
+		assert.NotPanics(t, func() {
+			attributes.SetRTPHeader(&rtp.Header{})
+			attributes.SetRTPHeader(nil)
+		})
 	})
 }
 
