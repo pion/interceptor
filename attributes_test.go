@@ -270,3 +270,26 @@ func TestChainRecoveredEntrySkipsArrivalObservers(t *testing.T) {
 	assert.Len(t, delivered, 2)
 	assert.Equal(t, "value", delivered[1].Get("key"))
 }
+
+func TestNewChainHasNoRecoveryEntry(t *testing.T) {
+	var seen []string
+	observe := func(name string) Interceptor {
+		return &testRemoteInterceptor{bind: func(_ *StreamInfo, next RTPProcessor) RTPProcessor {
+			return RTPProcessorFunc(func(b []byte, a Attributes) error {
+				seen = append(seen, name)
+
+				return next.Process(b, a)
+			})
+		}}
+	}
+	chain := NewChain([]Interceptor{observe("first"), observe("second")})
+	deliver := RTPProcessorFunc(func([]byte, Attributes) error { return nil })
+
+	// NewChain does not know where recovered RTP enters.
+	_, ok := chain.BindRemoteStream(&StreamInfo{SSRC: 1}, deliver).(RTPRecoveryProcessor)
+	assert.False(t, ok)
+
+	repair := chain.BindRemoteStream(&StreamInfo{SSRC: 2, Repair: true}, deliver)
+	assert.NoError(t, repair.Process(make([]byte, 12), nil))
+	assert.Equal(t, []string{"first", "second"}, seen)
+}

@@ -9,8 +9,8 @@ type Chain struct {
 	// recoveryIndex is the number of interceptors that observe incoming RTP before repair.
 	// Recovered RTP enters the incoming chain after them.
 	recoveryIndex int
-	// positioned is set when the interceptors come from a Registry, ordered by position.
-	positioned bool
+	// recovery is set when a Registry built the chain, so it knows where recovered RTP enters.
+	recovery bool
 }
 
 // NewChain returns a new Chain interceptor.
@@ -56,12 +56,21 @@ func (i *Chain) UnbindLocalStream(ctx *StreamInfo) {
 }
 
 // BindRemoteStream lets you modify any incoming RTP packets.
-// It is called once for per RemoteStream. The returned processor is an
-// RTPRecoveryProcessor: Process runs every interceptor, from the network toward
-// the application, and ProcessRecovered skips the interceptors placed before the
-// NACK generator, which already observed the repair packet on arrival.
+// It is called once for per RemoteStream. Process runs every interceptor, from the
+// network toward the application. For a Chain built by a Registry, the returned
+// processor is an RTPRecoveryProcessor: ProcessRecovered skips the interceptors
+// placed before the NACK generator, which already observed the repair packet.
 // A repair stream (StreamInfo.Repair) is bound only to those interceptors.
 func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcessor {
+	if !i.recovery {
+		// The chain does not know where recovered RTP enters, so it offers no ProcessRecovered.
+		for idx := len(i.interceptors) - 1; idx >= 0; idx-- {
+			next = i.interceptors[idx].BindRemoteStream(ctx, next)
+		}
+
+		return next
+	}
+
 	bound := i.remoteInterceptors(ctx)
 	// Bind from the application end, so each interceptor gets the one after it.
 	for idx := len(bound) - 1; idx >= i.recoveryIndex; idx-- {
@@ -77,7 +86,7 @@ func (i *Chain) BindRemoteStream(ctx *StreamInfo, next RTPProcessor) RTPProcesso
 
 // remoteInterceptors returns the interceptors bound to an incoming stream.
 func (i *Chain) remoteInterceptors(ctx *StreamInfo) []Interceptor {
-	if ctx != nil && ctx.Repair && i.positioned {
+	if ctx != nil && ctx.Repair && i.recovery {
 		return i.interceptors[:i.recoveryIndex]
 	}
 
