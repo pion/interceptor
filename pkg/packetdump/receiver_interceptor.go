@@ -4,7 +4,10 @@
 package packetdump
 
 import (
+	"bytes"
+
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 )
 
 // ReceiverInterceptorFactory is a interceptor.Factory for a ReceiverInterceptor.
@@ -70,8 +73,8 @@ func (r *ReceiverInterceptor) BindRemoteStream(
 // change in the future. The returned method will be called once per packet batch.
 func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) interceptor.RTCPReader {
 	return interceptor.RTCPReaderFunc(
-		func(bytes []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
-			i, attr, err := reader.Read(bytes, attributes)
+		func(buf []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
+			i, attr, err := reader.Read(buf, attributes)
 			if err != nil {
 				return 0, nil, err
 			}
@@ -79,7 +82,7 @@ func (r *ReceiverInterceptor) BindRTCPReader(reader interceptor.RTCPReader) inte
 			if attr == nil {
 				attr = make(interceptor.Attributes)
 			}
-			pkts, err := attr.GetRTCPPackets(bytes[:i])
+			pkts, err := rtcp.Unmarshal(bytes.Clone(buf[:i]))
 			if err != nil {
 				return 0, nil, err
 			}
