@@ -4,6 +4,7 @@
 package nack
 
 import (
+	"maps"
 	"sync"
 	"time"
 
@@ -137,8 +138,12 @@ func (n *ResponderInterceptor) BindLocalStream(
 		rtpBuffer: rtpBuffer,
 		rtpWriter: writer,
 	}
+	// The codec of a bound stream can change (e.g. ReplaceTrack), so pick the RTX
+	// payload type from each packet's own payload type.
+	rtxPayloadTypes := maps.Clone(info.RetransmissionPayloadTypes)
+
 	n.streamsMu.Lock()
-	if info.SSRCRetransmission != 0 && info.PayloadTypeRetransmission != 0 {
+	if info.SSRCRetransmission != 0 && hasRTXPayloadType(info.PayloadTypeRetransmission, rtxPayloadTypes) {
 		stream.rtxSSRC = info.SSRCRetransmission
 		stream.rtxSequencer = n.rtxSequencers[stream.rtxSSRC]
 		if stream.rtxSequencer == nil {
@@ -156,7 +161,13 @@ func (n *ResponderInterceptor) BindLocalStream(
 				return writer.Write(header, payload, attributes)
 			}
 
-			pkt, err := n.packetFactory.NewPacket(header, payload, info.SSRCRetransmission, info.PayloadTypeRetransmission)
+			rtxPayloadType := info.PayloadTypeRetransmission
+			if rtxPayloadTypes != nil {
+				// A codec missing from the map has no RTX; 0 resends it on the media SSRC.
+				rtxPayloadType = rtxPayloadTypes[header.PayloadType]
+			}
+
+			pkt, err := n.packetFactory.NewPacket(header, payload, info.SSRCRetransmission, rtxPayloadType)
 			if err != nil {
 				return 0, err
 			}
@@ -168,6 +179,22 @@ func (n *ResponderInterceptor) BindLocalStream(
 			return writer.Write(header, payload, attributes)
 		},
 	)
+}
+
+// hasRTXPayloadType reports whether any packet of a stream can be retransmitted as RTX:
+// with a payload type map, when the map has an RTX payload type, otherwise when
+// rtxPayloadType is set.
+func hasRTXPayloadType(rtxPayloadType uint8, rtxPayloadTypes map[uint8]uint8) bool {
+	if rtxPayloadTypes == nil {
+		return rtxPayloadType != 0
+	}
+	for _, payloadType := range rtxPayloadTypes {
+		if payloadType != 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 // UnbindLocalStream is called when the Stream is removed. It can be used to clean up any data related to that track.
