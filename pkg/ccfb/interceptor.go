@@ -152,6 +152,22 @@ func (s *SenderInterceptor) Close() error {
 	return nil
 }
 
+// writeReports writes feedback reports until all received packets are reported.
+func (s *SenderInterceptor) writeReports(writer interceptor.RTCPWriter, now time.Time) {
+	for s.recorder.hasPending() {
+		report := s.recorder.BuildReport(now, int(s.maxReportSize))
+		if len(report.ReportBlocks) == 0 {
+			return
+		}
+		s.log.Tracef("got report: %v", report)
+		if _, err := writer.Write([]rtcp.Packet{report}, nil); err != nil {
+			s.log.Error(err.Error())
+
+			return
+		}
+	}
+}
+
 func (s *SenderInterceptor) isClosed() bool {
 	select {
 	case <-s.close:
@@ -193,14 +209,7 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 
 				continue
 			}
-			pkts := s.recorder.BuildReport(now, int(s.maxReportSize))
-			if pkts == nil {
-				continue
-			}
-			s.log.Tracef("got report: %v", pkts)
-			if _, err := writer.Write([]rtcp.Packet{pkts}, nil); err != nil {
-				s.log.Error(err.Error())
-			}
+			s.writeReports(writer, now)
 		}
 	}
 }

@@ -584,6 +584,7 @@ func TestStreamLogDoesNotLeakBelowReportPointer(t *testing.T) {
 			sl.add(base, uint16(i), 0) //nolint:gosec // G115
 		}
 		sl.metricsAfter(base.Add(time.Second), maxReportBlocks)
+		sl.metricsAfter(base.Add(time.Second), maxReportBlocks)
 		assert.Empty(t, sl.log)
 	})
 
@@ -593,6 +594,7 @@ func TestStreamLogDoesNotLeakBelowReportPointer(t *testing.T) {
 		for i := 2; i < 2*maxReportBlocks; i++ { // seq 1 is never received
 			sl.add(base, uint16(i), 0) //nolint:gosec // G115
 		}
+		sl.metricsAfter(base.Add(time.Second), maxReportBlocks)
 		sl.metricsAfter(base.Add(time.Second), maxReportBlocks)
 		assert.Empty(t, sl.log)
 	})
@@ -701,7 +703,7 @@ func TestStreamLogCutsLateReportAtMaxReportBlocks(t *testing.T) {
 	}
 }
 
-func TestStreamLogDropsLatePacketsWhenNewPacketsExceedMaxReportBlocks(t *testing.T) {
+func TestStreamLogKeepsLatePacketsWhenNewPacketsExceedMaxReportBlocks(t *testing.T) {
 	base := time.Time{}
 	sl := newStreamLog(0)
 	for i := range uint16(10) {
@@ -715,8 +717,14 @@ func TestStreamLogDropsLatePacketsWhenNewPacketsExceedMaxReportBlocks(t *testing
 	for i := range uint16(10) {
 		sl.add(base, 10+i, 0)
 	}
-	metrics := sl.metricsAfter(base.Add(time.Second), 5)
-	assert.Equal(t, uint16(15), metrics.BeginSequence)
-	assert.Len(t, metrics.MetricBlocks, 5)
+	for _, begin := range []uint16{5, 10, 15} {
+		metrics := sl.metricsAfter(base.Add(time.Second), 5)
+		assert.Equal(t, begin, metrics.BeginSequence)
+		assert.Len(t, metrics.MetricBlocks, 5)
+		for _, block := range metrics.MetricBlocks {
+			assert.True(t, block.Received)
+		}
+	}
+	assert.Empty(t, sl.metricsAfter(base.Add(time.Second), 5).MetricBlocks)
 	assert.Empty(t, sl.log)
 }
