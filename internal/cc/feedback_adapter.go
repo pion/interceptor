@@ -39,7 +39,7 @@ type FeedbackAdapter struct {
 
 // NewFeedbackAdapter returns a new FeedbackAdapter.
 func NewFeedbackAdapter() *FeedbackAdapter {
-	return &FeedbackAdapter{history: newFeedbackHistory(250)}
+	return &FeedbackAdapter{history: newFeedbackHistory(feedbackHistoryMaxSize)}
 }
 
 func (f *FeedbackAdapter) onSentRFC8888(ts time.Time, header *rtp.Header, size int) error {
@@ -256,6 +256,17 @@ type feedbackHistoryKey struct {
 	sequenceNumber uint16
 }
 
+const (
+	// feedbackHistoryWindow is how long a sent packet is remembered for its
+	// feedback: longer than any round trip with a queue on it. A history
+	// that holds fewer packets than are in flight forgets every packet
+	// before its feedback arrives, and the estimator then hears nothing.
+	feedbackHistoryWindow = 5 * time.Second
+	// feedbackHistoryMaxSize bounds the history at half the transport-wide
+	// sequence space, so a remembered number is never reused.
+	feedbackHistoryMaxSize = 1 << 15
+)
+
 type feedbackHistory struct {
 	size      int
 	evictList *list.List
@@ -296,8 +307,15 @@ func (f *feedbackHistory) add(ack Acknowledgment) {
 	// Add new
 	ent := f.evictList.PushFront(ack)
 	f.items[key] = ent
-	// Evict if necessary
+	// Evict if necessary: over the size, or sent a window before this one.
 	if f.evictList.Len() > f.size {
+		f.removeOldest()
+	}
+	for ent := f.evictList.Back(); ent != nil && ent != f.evictList.Front(); ent = f.evictList.Back() {
+		oldest, ok := ent.Value.(Acknowledgment)
+		if !ok || !oldest.Departure.Before(ack.Departure.Add(-feedbackHistoryWindow)) {
+			break
+		}
 		f.removeOldest()
 	}
 }
