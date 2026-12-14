@@ -147,3 +147,29 @@ func BenchmarkSendSideBWE_WriteRTCP(b *testing.B) {
 		})
 	}
 }
+
+func TestSendSideBWE_PacerAcceptsRepairSSRCs(t *testing.T) {
+	bwe, err := NewSendSideBWE(SendSideBWEPacer(NewNoOpPacer()))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, bwe.Close()) }()
+
+	var written []uint32
+	rtpWriter := bwe.AddStream(&interceptor.StreamInfo{
+		SSRC:                       1,
+		SSRCRetransmission:         2,
+		SSRCForwardErrorCorrection: 3,
+	}, interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+		written = append(written, header.SSRC)
+
+		return len(payload), nil
+	}))
+
+	for _, ssrc := range []uint32{1, 2, 3} {
+		_, err = rtpWriter.Write(&rtp.Header{SSRC: ssrc}, []byte{0}, nil)
+		assert.NoError(t, err, "ssrc %d", ssrc)
+	}
+	assert.Equal(t, []uint32{1, 2, 3}, written)
+
+	_, err = rtpWriter.Write(&rtp.Header{SSRC: 4}, []byte{0}, nil)
+	assert.ErrorIs(t, err, ErrUnknownStream)
+}
