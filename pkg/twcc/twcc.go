@@ -14,6 +14,13 @@ import (
 const (
 	packetWindowMicroseconds  = 500_000
 	maxMissingSequenceNumbers = 0x7FFE
+
+	// maxFeedbackSizeBytes bounds the marshaled size of a single feedback
+	// packet so that it fits in one datagram, with room for SRTCP overhead.
+	// Feedback that does not fit is split across several packets.
+	maxFeedbackSizeBytes = 1200
+	// feedbackHeaderSize is the RTCP header plus the fixed TWCC fields.
+	feedbackHeaderSize = 20
 )
 
 // Recorder records incoming RTP packets and their delays and creates
@@ -227,7 +234,7 @@ func (f *feedback) getRTCP() *rtcp.TransportLayerCC {
 	f.deltas = nil
 
 	// 4 bytes header + 16 bytes twcc header + 2 bytes for each chunk + length of deltas
-	padLen := 20 + len(f.rtcp.PacketChunks)*2 + f.len
+	padLen := feedbackHeaderSize + len(f.rtcp.PacketChunks)*2 + f.len
 	padding := padLen%4 != 0
 	for padLen%4 != 0 {
 		padLen++
@@ -255,6 +262,11 @@ func (f *feedback) addReceived(sequenceNumber uint16, timestampUS int64) bool {
 		return false
 	}
 	deltaUSRounded := delta250US * rtcp.TypeTCCDeltaScaleFactor
+
+	// Packet is full: create a new one.
+	if f.maxSizeAfterAdd(int(sequenceNumber-f.nextSequenceNumber)) > maxFeedbackSizeBytes {
+		return false
+	}
 
 	for ; f.nextSequenceNumber != sequenceNumber; f.nextSequenceNumber++ {
 		if !f.lastChunk.canAdd(rtcp.TypeTCCPacketNotReceived) {
@@ -287,6 +299,18 @@ func (f *feedback) addReceived(sequenceNumber uint16, timestampUS int64) bool {
 	f.nextSequenceNumber++
 
 	return true
+}
+
+// maxSizeAfterAdd returns an upper bound on the marshaled size of the feedback
+// after adding missing not-received packets followed by one received packet.
+func (f *feedback) maxSizeAfterAdd(missing int) int {
+	// The symbols already held in lastChunk flush into at most two status
+	// chunks. The not-received run needs one run-length chunk per
+	// maxRunLengthCap packets plus one for a partial run, and the new symbol
+	// may start one more chunk.
+	chunks := len(f.chunks) + 2 + missing/maxRunLengthCap + 1 + 1
+	// The new packet adds at most a two-byte delta; padding adds at most three bytes.
+	return feedbackHeaderSize + chunks*2 + f.len + 2 + 3
 }
 
 const (

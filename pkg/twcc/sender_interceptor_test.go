@@ -14,6 +14,7 @@ import (
 	"github.com/pion/rtp"
 	transportTest "github.com/pion/transport/v5/test"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 //nolint:maintidx
@@ -98,36 +99,19 @@ func TestSenderInterceptor(t *testing.T) {
 	})
 
 	t.Run("different delays between RTP packets", func(t *testing.T) {
-		f, err := NewSenderInterceptor(SendInterval(500 * time.Millisecond))
-		assert.NoError(t, err)
-
-		i, err := f.NewInterceptor("")
-		assert.NoError(t, err)
-
-		stream := test.NewMockStream(&interceptor.StreamInfo{RTPHeaderExtensions: []interceptor.RTPHeaderExtension{
-			{
-				URI: transportCCURI,
-				ID:  1,
-			},
-		}}, i)
+		stream, mt, mTick := newMockedSenderStream(t)
 		defer func() {
 			assert.NoError(t, stream.Close())
 		}()
 
 		delays := []int{0, 10, 100, 200}
 		for i, d := range delays {
-			time.Sleep(time.Duration(d) * time.Millisecond)
-
-			hdr := rtp.Header{}
+			mt.SetNow(mt.Now().Add(time.Duration(d) * time.Millisecond))
 			//nolint:gosec // G115
-			tcc, err := (&rtp.TransportCCExtension{TransportSequence: uint16(i)}).Marshal()
-			assert.NoError(t, err)
-			err = hdr.SetExtension(1, tcc)
-			assert.NoError(t, err)
-			stream.ReceiveRTP(&rtp.Packet{Header: hdr})
+			receiveTWCC(t, stream, uint16(i))
 		}
 
-		pkts := <-stream.WrittenRTCP()
+		pkts := tickAndReadFeedback(t, stream, mt, mTick)
 		assert.Equal(t, 1, len(pkts))
 		cc, ok := pkts[0].(*rtcp.TransportLayerCC)
 		assert.True(t, ok)
@@ -146,18 +130,7 @@ func TestSenderInterceptor(t *testing.T) {
 	})
 
 	t.Run("packet loss", func(t *testing.T) {
-		f, err := NewSenderInterceptor(SendInterval(2 * time.Second))
-		assert.NoError(t, err)
-
-		i, err := f.NewInterceptor("")
-		assert.NoError(t, err)
-
-		stream := test.NewMockStream(&interceptor.StreamInfo{RTPHeaderExtensions: []interceptor.RTPHeaderExtension{
-			{
-				URI: transportCCURI,
-				ID:  1,
-			},
-		}}, i)
+		stream, mt, mTick := newMockedSenderStream(t)
 		defer func() {
 			assert.NoError(t, stream.Close())
 		}()
@@ -171,20 +144,15 @@ func TestSenderInterceptor(t *testing.T) {
 			10: 20,
 			30: 300,
 		}
-		for _, i := range []int{0, 1, 4, 8, 9, 10, 30} {
+		sequenceNumbers := []int{0, 1, 4, 8, 9, 10, 30}
+		for _, i := range sequenceNumbers {
 			d := sequenceNumberToDelay[i]
-			time.Sleep(time.Duration(d) * time.Millisecond)
-
-			hdr := rtp.Header{}
+			mt.SetNow(mt.Now().Add(time.Duration(d) * time.Millisecond))
 			//nolint:gosec // G115
-			tcc, err := (&rtp.TransportCCExtension{TransportSequence: uint16(i)}).Marshal()
-			assert.NoError(t, err)
-			err = hdr.SetExtension(1, tcc)
-			assert.NoError(t, err)
-			stream.ReceiveRTP(&rtp.Packet{Header: hdr})
+			receiveTWCC(t, stream, uint16(i))
 		}
 
-		pkts := <-stream.WrittenRTCP()
+		pkts := tickAndReadFeedback(t, stream, mt, mTick)
 		assert.Equal(t, 1, len(pkts))
 		cc, ok := pkts[0].(*rtcp.TransportLayerCC)
 		assert.True(t, ok)
@@ -226,33 +194,18 @@ func TestSenderInterceptor(t *testing.T) {
 	})
 
 	t.Run("overflow", func(t *testing.T) {
-		f, err := NewSenderInterceptor(SendInterval(2 * time.Second))
-		assert.NoError(t, err)
-
-		i, err := f.NewInterceptor("")
-		assert.NoError(t, err)
-
-		stream := test.NewMockStream(&interceptor.StreamInfo{RTPHeaderExtensions: []interceptor.RTPHeaderExtension{
-			{
-				URI: transportCCURI,
-				ID:  1,
-			},
-		}}, i)
+		stream, mt, mTick := newMockedSenderStream(t)
 		defer func() {
 			assert.NoError(t, stream.Close())
 		}()
 
-		for _, i := range []int{65530, 65534, 65535, 1, 2, 10} {
-			hdr := rtp.Header{}
+		sequenceNumbers := []int{65530, 65534, 65535, 1, 2, 10}
+		for _, i := range sequenceNumbers {
 			//nolint:gosec // G115
-			tcc, err := (&rtp.TransportCCExtension{TransportSequence: uint16(i)}).Marshal()
-			assert.NoError(t, err)
-			err = hdr.SetExtension(1, tcc)
-			assert.NoError(t, err)
-			stream.ReceiveRTP(&rtp.Packet{Header: hdr})
+			receiveTWCC(t, stream, uint16(i))
 		}
 
-		pkts := <-stream.WrittenRTCP()
+		pkts := tickAndReadFeedback(t, stream, mt, mTick)
 		assert.Equal(t, 1, len(pkts))
 		cc, ok := pkts[0].(*rtcp.TransportLayerCC)
 		assert.True(t, ok)
@@ -287,6 +240,61 @@ func TestSenderInterceptor(t *testing.T) {
 			},
 		}, cc.PacketChunks)
 	})
+}
+
+// newMockedSenderStream returns a stream bound to a SenderInterceptor whose
+// clock and feedback ticker are driven by the test, so arrival deltas and
+// feedback boundaries do not depend on scheduling.
+func newMockedSenderStream(t *testing.T) (*test.MockStream, *test.MockTime, *test.MockTicker) {
+	t.Helper()
+
+	mt := &test.MockTime{}
+	mt.SetNow(time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC))
+	mTick := &test.MockTicker{C: make(chan time.Time)}
+	f, err := NewSenderInterceptor(
+		SendNow(mt.Now),
+		SendTicker(func(time.Duration) Ticker { return mTick }),
+	)
+	require.NoError(t, err)
+
+	i, err := f.NewInterceptor("")
+	require.NoError(t, err)
+
+	stream := test.NewMockStream(&interceptor.StreamInfo{RTPHeaderExtensions: []interceptor.RTPHeaderExtension{
+		{
+			URI: transportCCURI,
+			ID:  1,
+		},
+	}}, i)
+
+	return stream, mt, mTick
+}
+
+func receiveTWCC(t *testing.T, stream *test.MockStream, sequenceNumber uint16) {
+	t.Helper()
+
+	hdr := rtp.Header{}
+	tcc, err := (&rtp.TransportCCExtension{TransportSequence: sequenceNumber}).Marshal()
+	require.NoError(t, err)
+	require.NoError(t, hdr.SetExtension(1, tcc))
+	stream.ReceiveRTP(&rtp.Packet{Header: hdr})
+	// Reading the packet back means the interceptor has handed it to the
+	// send loop, so its arrival time is taken before the clock moves again.
+	require.NoError(t, (<-stream.ReadRTP()).Err)
+}
+
+func tickAndReadFeedback(t *testing.T, stream *test.MockStream, mt *test.MockTime, mTick *test.MockTicker) []rtcp.Packet {
+	t.Helper()
+
+	mTick.Tick(mt.Now())
+	select {
+	case pkts := <-stream.WrittenRTCP():
+		return pkts
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "timed out waiting for feedback")
+
+		return nil
+	}
 }
 
 func TestSenderInterceptor_Leak(t *testing.T) {

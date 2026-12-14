@@ -974,3 +974,56 @@ func BenchmarkRecordAndBuildFeedbackPacket(b *testing.B) {
 		recorder.BuildFeedbackPacket()
 	}
 }
+
+func TestBuildFeedbackPacket_SizeLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step uint16
+	}{
+		{"every packet received", 1},
+		{"every other packet received", 2},
+		{"every third packet received", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := NewRecorder(5000)
+			arrivalTime := int64(scaleFactorReferenceTime)
+			received := map[uint16]bool{}
+			for seq := uint16(0); seq < 6000; seq += tc.step {
+				recorder.Record(5000, seq, increaseTime(&arrivalTime, rtcp.TypeTCCDeltaScaleFactor))
+				received[seq] = true
+			}
+
+			pkts := recorder.BuildFeedbackPacket()
+			assert.Greater(t, len(pkts), 1, "feedback should be split")
+
+			reported := map[uint16]bool{}
+			for _, fb := range rtcpToTwcc(t, pkts) {
+				buf, err := fb.Marshal()
+				require.NoError(t, err)
+				assert.LessOrEqual(t, len(buf), maxFeedbackSizeBytes)
+
+				var decoded rtcp.TransportLayerCC
+				require.NoError(t, decoded.Unmarshal(buf))
+				seq := decoded.BaseSequenceNumber
+				for _, packetChunk := range decoded.PacketChunks {
+					var symbols []uint16
+					switch c := packetChunk.(type) {
+					case *rtcp.RunLengthChunk:
+						for range c.RunLength {
+							symbols = append(symbols, c.PacketStatusSymbol)
+						}
+					case *rtcp.StatusVectorChunk:
+						symbols = c.SymbolList
+					}
+					for _, symbol := range symbols {
+						if symbol != rtcp.TypeTCCPacketNotReceived {
+							reported[seq] = true
+						}
+						seq++
+					}
+				}
+			}
+			assert.Equal(t, received, reported)
+		})
+	}
+}
