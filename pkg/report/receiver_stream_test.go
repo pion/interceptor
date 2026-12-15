@@ -5,7 +5,9 @@ package report
 
 import (
 	"testing"
+	"time"
 
+	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -28,4 +30,18 @@ func TestReceiverStream(t *testing.T) {
 			require.False(t, stream.getReceived(seq), "packet with SN %v should no longer be received", seq)
 		}
 	})
+}
+
+func TestReceiverStreamJitterTimestampWrap(t *testing.T) {
+	stream := newReceiverStream(12345, 90000)
+	now := time.Unix(0, 0)
+	timestamp := ^uint32(0) - 90000
+
+	for seq := range uint16(4) {
+		stream.processRTP(now, &rtp.Header{SequenceNumber: seq, Timestamp: timestamp})
+		now = now.Add(time.Second)
+		timestamp += 90000
+	}
+
+	require.Zero(t, stream.generateReport(now).Reports[0].Jitter)
 }
