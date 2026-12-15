@@ -245,3 +245,50 @@ func TestInterceptor(t *testing.T) {
 		}
 	})
 }
+
+// Padding is not part of the payload; its size is only known from
+// Header.PaddingSize. It must still be charged against the budget.
+func TestPaddingIsPaced(t *testing.T) {
+	// At 8 kbps and a 5ms interval the burst is 8*1500+40 bits (~1505
+	// bytes) and the budget refills by only ~1 byte per millisecond. A
+	// 267 byte padding-only packet fits about 5 times into the burst,
+	// while 20 of them would fit if only the 12 byte header was counted.
+	const packets = 20
+
+	i := NewInterceptor(
+		InitialRate(8_000),
+		Interval(5*time.Millisecond),
+	)
+
+	pacer, err := i.NewInterceptor("")
+	assert.NoError(t, err)
+
+	stream := test.NewMockStream(&interceptor.StreamInfo{}, pacer)
+	defer func() {
+		assert.NoError(t, stream.Close())
+	}()
+
+	for seq := range packets {
+		assert.NoError(t, stream.WriteRTP(&rtp.Packet{
+			Header: rtp.Header{
+				SequenceNumber: uint16(seq), //nolint:gosec
+				Padding:        true,
+				PaddingSize:    255,
+			},
+		}))
+	}
+
+	written := 0
+	timeout := time.After(50 * time.Millisecond)
+loop:
+	for {
+		select {
+		case <-stream.WrittenRTP():
+			written++
+		case <-timeout:
+			break loop
+		}
+	}
+	assert.Positive(t, written)
+	assert.LessOrEqual(t, written, 6)
+}

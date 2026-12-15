@@ -21,9 +21,8 @@ type PacketFactory interface {
 
 // PacketFactoryCopy is PacketFactory that takes a copy of packets when added to the RTPBuffer.
 type PacketFactoryCopy struct {
-	headerPool   *sync.Pool
-	payloadPool  *sync.Pool
-	rtxSequencer rtp.Sequencer
+	headerPool  *sync.Pool
+	payloadPool *sync.Pool
 }
 
 // NewPacketFactoryCopy constructs a PacketFactory that takes a copy of packets when added to the RTPBuffer.
@@ -41,11 +40,13 @@ func NewPacketFactoryCopy() *PacketFactoryCopy {
 				return &buf
 			},
 		},
-		rtxSequencer: rtp.NewRandomSequencer(),
 	}
 }
 
 // NewPacket constructs a new RetainablePacket that can be added to the RTPBuffer.
+// With an RTX SSRC and payload type, the packet is stored RTX-encapsulated but
+// keeps the original sequence number, as the RTX sequence number is assigned
+// each time the packet is retransmitted.
 //
 //nolint:cyclop
 func (m *PacketFactoryCopy) NewPacket(
@@ -99,8 +100,6 @@ func (m *PacketFactoryCopy) NewPacket(
 		retainablePacket.header.SSRC = rtxSsrc
 		// Rewrite the payload type.
 		retainablePacket.header.PayloadType = rtxPayloadType
-		// Rewrite the sequence number.
-		retainablePacket.header.SequenceNumber = m.rtxSequencer.NextSequenceNumber()
 		// Remove padding if present.
 		if retainablePacket.header.Padding {
 			// Older versions of pion/rtp didn't have the Header.PaddingSize field and as a workaround

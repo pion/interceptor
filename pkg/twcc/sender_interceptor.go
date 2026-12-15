@@ -6,6 +6,7 @@ package twcc
 import (
 	"errors"
 	"math/rand"
+	"strings"
 	"sync"
 	"time"
 
@@ -142,6 +143,14 @@ type packet struct {
 	sequenceNumber uint16
 	arrivalTime    int64
 	ssrc           uint32
+	repair         bool
+}
+
+// isRepair reports whether the stream carries RTX or FlexFEC repair packets.
+func isRepair(info *interceptor.StreamInfo) bool {
+	_, subtype, _ := strings.Cut(strings.ToLower(info.MimeType), "/")
+
+	return subtype == "rtx" || strings.HasPrefix(subtype, "flexfec")
 }
 
 // BindRemoteStream lets you modify any incoming RTP packets.
@@ -163,6 +172,7 @@ func (s *SenderInterceptor) BindRemoteStream(
 	if hdrExtID == 0 { // Don't try to read header extension if ID is 0, because 0 is an invalid extension ID
 		return reader
 	}
+	repair := isRepair(info)
 
 	return interceptor.RTPReaderFunc(
 		func(buf []byte, attributes interceptor.Attributes) (int, interceptor.Attributes, error) {
@@ -190,6 +200,7 @@ func (s *SenderInterceptor) BindRemoteStream(
 					sequenceNumber: tccExt.TransportSequence,
 					arrivalTime:    s.now().Sub(s.startTime).Microseconds(),
 					ssrc:           info.SSRC,
+					repair:         repair,
 				}
 				select {
 				case <-s.close:
@@ -232,7 +243,7 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 	case <-s.close:
 		return
 	case p := <-s.packetChan:
-		s.recorder.Record(p.ssrc, p.sequenceNumber, p.arrivalTime)
+		s.record(p)
 	}
 
 	ticker := s.newTicker(s.interval)
@@ -243,7 +254,7 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 
 			return
 		case p := <-s.packetChan:
-			s.recorder.Record(p.ssrc, p.sequenceNumber, p.arrivalTime)
+			s.record(p)
 
 		case <-ticker.Ch():
 			// build and send twcc
@@ -256,4 +267,15 @@ func (s *SenderInterceptor) loop(writer interceptor.RTCPWriter) {
 			}
 		}
 	}
+}
+
+// record keeps the feedback's media SSRC on a media stream once one has been seen,
+// as senders may not route feedback for an RTX or FlexFEC SSRC.
+func (s *SenderInterceptor) record(p packet) {
+	if p.repair && s.recorder.mediaSSRC != 0 {
+		s.recorder.record(p.sequenceNumber, p.arrivalTime)
+
+		return
+	}
+	s.recorder.Record(p.ssrc, p.sequenceNumber, p.arrivalTime)
 }
