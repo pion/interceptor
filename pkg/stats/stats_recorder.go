@@ -34,7 +34,6 @@ type internalStats struct {
 	inboundLastArrivalInitialized bool
 	inboundLastArrival            time.Time
 	inboundLastArrivalRTP         uint32
-	inboundLastTransit            int
 
 	remoteInboundFirstSequenceNumberInitialized bool
 	remoteInboundFirstSequenceNumber            int64
@@ -152,13 +151,11 @@ func (r *recorder) recordIncomingRTP(latestStats internalStats, incoming *incomi
 	} else {
 		rtpUnitsSinceLastArrival := incoming.ts.Sub(latestStats.inboundLastArrival).Seconds() * r.clockRate
 		arrival := latestStats.inboundLastArrivalRTP + uint32(rtpUnitsSinceLastArrival)
-		transit := int(arrival) - int(incoming.header.Timestamp)
-		d := transit - latestStats.inboundLastTransit
+		d := int(int32(arrival - incoming.header.Timestamp)) //nolint:gosec // G115
 		if d < 0 {
 			d = -d
 		}
 		dSec := float64(d) / r.clockRate
-		latestStats.inboundLastTransit = transit
 		latestStats.InboundRTPStreamStats.Jitter += (1.0 / 16.0) * (dSec - latestStats.InboundRTPStreamStats.Jitter)
 		latestStats.inboundLastArrival = incoming.ts
 		latestStats.inboundLastArrivalRTP = incoming.header.Timestamp

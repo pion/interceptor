@@ -1231,3 +1231,28 @@ func TestContains(t *testing.T) {
 		})
 	}
 }
+
+func TestRecorder_InboundJitter(t *testing.T) {
+	for _, firstTimestamp := range []uint32{0, ^uint32(0) - 10*1800} {
+		r := newRecorder(1, 90_000, logging.NewDefaultLoggerFactory())
+		r.Start()
+		now := time.Unix(0, 0)
+		expected := 0.0
+		for i := range 100 {
+			ts := now.Add(time.Duration(i)*20*time.Millisecond + time.Duration(i%2)*10*time.Millisecond)
+			r.QueueIncomingRTP(ts, mustMarshalRTP(t, rtp.Packet{
+				Header: rtp.Header{
+					Version:        2,
+					SSRC:           1,
+					SequenceNumber: uint16(i),                       //nolint:gosec // G115
+					Timestamp:      firstTimestamp + uint32(i)*1800, //nolint:gosec // G115
+				},
+				Payload: []byte{1},
+			}), nil)
+			if i > 0 {
+				expected += (0.01 - expected) / 16
+			}
+		}
+		assert.InDelta(t, expected, r.GetStats().InboundRTPStreamStats.Jitter, 0.0001)
+	}
+}
