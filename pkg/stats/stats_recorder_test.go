@@ -1231,3 +1231,20 @@ func TestContains(t *testing.T) {
 		})
 	}
 }
+
+func TestRecorder_IncomingPacketsAfterXR(t *testing.T) {
+	r := newRecorder(1, 90_000, logging.NewDefaultLoggerFactory())
+	r.Start()
+	buf, err := rtcp.Marshal([]rtcp.Packet{
+		&rtcp.ExtendedReport{
+			SenderSSRC: 9999,
+			Reports: []rtcp.ReportBlock{
+				&rtcp.DLRRReportBlock{Reports: []rtcp.DLRRReport{{SSRC: 1}}},
+			},
+		},
+		&rtcp.PictureLossIndication{SenderSSRC: 9999, MediaSSRC: 1},
+	})
+	assert.NoError(t, err)
+	r.QueueIncomingRTCP(time.Now(), buf, nil)
+	assert.Equal(t, uint32(1), r.GetStats().OutboundRTPStreamStats.PLICount)
+}
