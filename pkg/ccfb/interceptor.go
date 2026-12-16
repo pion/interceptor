@@ -118,8 +118,13 @@ func (s *SenderInterceptor) BindRemoteStream(
 			return err
 		}
 
+		// The chain runs when the application reads, which may be late.
+		arrival, ok := attr.GetArrivalTime()
+		if !ok {
+			arrival = s.now()
+		}
 		p := packet{
-			arrival:        s.now(),
+			arrival:        arrival,
 			ssrc:           header.SSRC,
 			sequenceNumber: header.SequenceNumber,
 			ecn:            0, // ECN is not supported (yet).

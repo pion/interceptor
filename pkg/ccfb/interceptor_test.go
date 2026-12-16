@@ -348,3 +348,47 @@ func TestConcurrentClose(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestUsesArrivalTimeAttribute(t *testing.T) {
+	now := time.Date(2026, time.December, 14, 23, 0, 0, 0, time.UTC)
+	mNow := &test.MockTime{}
+	mNow.SetNow(now)
+	mTick := &test.MockTicker{C: make(chan time.Time)}
+	factory, err := NewSenderInterceptor(
+		SenderTicker(func(time.Duration) ticker { return mTick }),
+		SenderNow(mNow.Now),
+	)
+	assert.NoError(t, err)
+	sender, err := factory.NewInterceptor("")
+	assert.NoError(t, err)
+
+	info := &interceptor.StreamInfo{SSRC: 123456}
+	stream := test.NewMockStream(info, sender)
+	defer func() {
+		assert.NoError(t, stream.Close())
+	}()
+	processor := sender.BindRemoteStream(info, interceptor.RTPProcessorFunc(
+		func([]byte, interceptor.Attributes) error { return nil },
+	))
+
+	for seq, age := range []time.Duration{500 * time.Millisecond, 250 * time.Millisecond} {
+		//nolint:gosec // G115
+		raw, marshalErr := (&rtp.Header{Version: 2, SSRC: 123456, SequenceNumber: uint16(seq)}).Marshal()
+		assert.NoError(t, marshalErr)
+
+		attributes := interceptor.Attributes{}
+		attributes.SetArrivalTime(now.Add(-age))
+		assert.NoError(t, processor.Process(raw, attributes))
+	}
+	mTick.Tick(now)
+
+	pkts := <-stream.WrittenRTCP()
+	assert.Len(t, pkts, 1)
+	report, ok := pkts[0].(*rtcp.CCFeedbackReport)
+	assert.True(t, ok)
+	assert.Len(t, report.ReportBlocks, 1)
+	assert.Equal(t, []rtcp.CCFeedbackMetricBlock{
+		{Received: true, ArrivalTimeOffset: 512},
+		{Received: true, ArrivalTimeOffset: 256},
+	}, report.ReportBlocks[0].MetricBlocks)
+}
