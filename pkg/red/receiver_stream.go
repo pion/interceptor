@@ -55,9 +55,7 @@ func (stream *receiverStream) Process(raw []byte, attributes interceptor.Attribu
 			return err
 		}
 		if len(packet.Payload) == 0 {
-			stream.recordPacket(header, false)
-
-			return nil
+			return stream.processPadding(packet, attributes)
 		}
 	}
 	if header.PayloadType == stream.redPayloadType {
@@ -68,6 +66,21 @@ func (stream *receiverStream) Process(raw []byte, attributes interceptor.Attribu
 	}
 
 	return nil
+}
+
+func (stream *receiverStream) processPadding(packet rtp.Packet, attributes interceptor.Attributes) error {
+	if !stream.recordPacket(&packet.Header, false) {
+		return nil
+	}
+	if packet.PayloadType == stream.redPayloadType {
+		packet.PayloadType = stream.opusPayloadType
+	}
+	output, err := newReceiverOutput(packet, attributes)
+	if err != nil {
+		return err
+	}
+
+	return stream.next.Process(output.raw, output.attributes)
 }
 
 func (stream *receiverStream) processRED(raw []byte, attributes interceptor.Attributes) error {

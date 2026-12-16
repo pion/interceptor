@@ -105,7 +105,10 @@ func TestReceiverTimestampMapping(t *testing.T) {
 				paddingAnchor, paddingOnlyPacket(11, 9_600, 50),
 				timestampREDPacket(t, 12, 11_520, timestampBlock(2_880, 9), timestampBlock(1_920, 10)),
 			},
-			expected: []rtp.Packet{paddingAnchor, makePlainPacket(10, 9_600, []byte{10}), makePlainPacket(12, 11_520, []byte{12})},
+			expected: []rtp.Packet{
+				paddingAnchor, makePlainPacket(11, 9_600, []byte{}),
+				makePlainPacket(10, 9_600, []byte{10}), makePlainPacket(12, 11_520, []byte{12}),
+			},
 		},
 		{
 			name: "ObservedPaddingHasNoMissingMedia",
@@ -113,7 +116,10 @@ func TestReceiverTimestampMapping(t *testing.T) {
 				makePlainPacket(10, 9_600, []byte{10}), paddingOnlyPacket(11, 9_600, 50),
 				timestampREDPacket(t, 12, 10_560, timestampBlock(960, 10)),
 			},
-			expected: []rtp.Packet{makePlainPacket(10, 9_600, []byte{10}), makePlainPacket(12, 10_560, []byte{12})},
+			expected: []rtp.Packet{
+				makePlainPacket(10, 9_600, []byte{10}), makePlainPacket(11, 9_600, []byte{}),
+				makePlainPacket(12, 10_560, []byte{12}),
+			},
 		},
 		{
 			name:  "SequenceAndTimestampWraparound",
@@ -254,7 +260,7 @@ func TestReceiverFixedDurationMapping(t *testing.T) {
 		{
 			name:     "ObservedPaddingFallsBackDespiteMatchingMediaCadence",
 			input:    []rtp.Packet{first, padding, timestampREDPacket(t, 4, 3_840, timestampBlock(960, 2))},
-			expected: []rtp.Packet{first, makePlainPacket(2, 2_880, []byte{2}), makePlainPacket(4, 3_840, []byte{4})},
+			expected: []rtp.Packet{first, makePlainPacket(3, 2_880, []byte{}), makePlainPacket(2, 2_880, []byte{2}), makePlainPacket(4, 3_840, []byte{4})},
 		},
 		{
 			name:     "OtherPayloadTypeFallsBackDespiteMatchingMediaCadence",

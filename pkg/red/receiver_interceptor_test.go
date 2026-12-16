@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/jitterbuffer"
+	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -87,12 +90,102 @@ func paddingOnlyPacket(sequenceNumber uint16, timestamp uint32, paddingSize byte
 	}}
 }
 
-func TestReceiverInterceptorConsumesPaddingOnlyPackets(t *testing.T) {
-	media := timestampREDPacket(t, 2, 960)
-	opusPadding := paddingOnlyPacket(4, 1_920, 1)
+func TestReceiverInterceptorForwardsPaddingOnlyPackets(t *testing.T) {
+	opusPadding := paddingOnlyPacket(3, 1_920, 1)
 	opusPadding.PayloadType = testOpusPayloadType
-	assertTimestampOutputs(t, []rtp.Packet{paddingOnlyPacket(1, 960, 50), media, opusPadding},
-		[]rtp.Packet{makePlainPacket(2, 960, []byte{2})})
+
+	var outputs capturedPackets
+	processor := newTestReceiver(t, opusStreamInfo(), &outputs)
+	for _, packet := range []rtp.Packet{
+		paddingOnlyPacket(1, 960, 50),
+		paddingOnlyPacket(1, 960, 50),
+		timestampREDPacket(t, 2, 960),
+		opusPadding,
+	} {
+		require.NoError(t, processor.Process(marshalPacket(t, packet), interceptor.Attributes{"custom": "value"}))
+	}
+
+	require.Len(t, outputs, 3)
+	for index, paddingSize := range []byte{50, 0, 1} {
+		packet := outputs[index].packet
+		assert.Equal(t, uint16(index+1), packet.SequenceNumber) //nolint:gosec // G115
+		assert.Equal(t, uint8(testOpusPayloadType), packet.PayloadType)
+		assert.Equal(t, paddingSize, packet.Header.PaddingSize)
+		assert.Equal(t, paddingSize != 0, len(packet.Payload) == 0)
+		assert.Equal(t, "value", outputs[index].attributes.Get("custom"))
+	}
+}
+
+func paddingBetweenMedia() []rtp.Packet {
+	return []rtp.Packet{
+		makePlainPacket(1, 960, []byte{1}),
+		makePlainPacket(2, 1_920, []byte{2}),
+		paddingOnlyPacket(3, 1_920, 50),
+		makePlainPacket(4, 2_880, []byte{4}),
+	}
+}
+
+func TestReceiverInterceptorPaddingOnlyPacketsWithNACK(t *testing.T) {
+	info := opusStreamInfo()
+	info.RTCPFeedback = []interceptor.RTCPFeedback{{Type: "nack"}}
+	factory, err := nack.NewGeneratorInterceptor(nack.GeneratorInterval(time.Millisecond))
+	require.NoError(t, err)
+	generator, err := factory.NewInterceptor("")
+	require.NoError(t, err)
+
+	var outputs capturedPackets
+	processor := newTestReceiverWithOptions(t, info, generator.BindRemoteStream(info, &outputs))
+	for _, packet := range append(paddingBetweenMedia(), makePlainPacket(6, 4_800, []byte{6})) {
+		require.NoError(t, processor.Process(marshalPacket(t, packet), interceptor.Attributes{}))
+	}
+
+	written := make(chan []rtcp.Packet, 1)
+	generator.BindRTCPWriter(interceptor.RTCPWriterFunc(
+		func(packets []rtcp.Packet, _ interceptor.Attributes) (int, error) {
+			select {
+			case written <- packets:
+			default:
+			}
+
+			return 0, nil
+		},
+	))
+	defer func() {
+		require.NoError(t, generator.Close())
+	}()
+
+	select {
+	case packets := <-written:
+		require.Len(t, packets, 1)
+		report, ok := packets[0].(*rtcp.TransportLayerNack)
+		require.True(t, ok)
+		assert.Equal(t, rtcp.NackPairsFromSequenceNumbers([]uint16{5}), report.Nacks)
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "no NACK for the lost packet")
+	}
+}
+
+func TestReceiverInterceptorPaddingOnlyPacketsWithJitterBuffer(t *testing.T) {
+	factory, err := jitterbuffer.NewInterceptor(
+		jitterbuffer.WithBufferOptions(jitterbuffer.WithMinimumPacketCount(1)),
+	)
+	require.NoError(t, err)
+	buffer, err := factory.NewInterceptor("")
+	require.NoError(t, err)
+	defer func() {
+		require.NoError(t, buffer.Close())
+	}()
+
+	var outputs capturedPackets
+	info := opusStreamInfo()
+	processor := newTestReceiverWithOptions(t, info, buffer.BindRemoteStream(info, &outputs))
+	packets := paddingBetweenMedia()
+	for _, packet := range packets {
+		require.NoError(t, processor.Process(marshalPacket(t, packet), interceptor.Attributes{}))
+	}
+
+	require.Len(t, outputs, len(packets))
+	assert.Equal(t, uint16(4), outputs[len(outputs)-1].packet.SequenceNumber)
 }
 
 func TestReceiverInterceptorPassesThroughAnotherSSRC(t *testing.T) {
