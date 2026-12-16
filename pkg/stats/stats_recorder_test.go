@@ -1231,3 +1231,13 @@ func TestContains(t *testing.T) {
 		})
 	}
 }
+
+func TestRecorder_IncomingFIRWithZeroMediaSSRC(t *testing.T) {
+	r := newRecorder(1, 90_000, logging.NewDefaultLoggerFactory())
+	r.Start()
+	r.QueueIncomingRTCP(time.Now(), mustMarshalRTCPs(t, &rtcp.FullIntraRequest{
+		SenderSSRC: 9999,
+		FIR:        []rtcp.FIREntry{{SSRC: 1, SequenceNumber: 1}},
+	}), nil)
+	assert.Equal(t, uint32(1), r.GetStats().OutboundRTPStreamStats.FIRCount)
+}
