@@ -101,7 +101,8 @@ func WithLoggerFactory(loggerFactory logging.LoggerFactory) Option {
 	}
 }
 
-// SendNow sets an alternative for the time.Now function.
+// SendNow sets an alternative for the time.Now function, used for packets
+// without an arrival time attribute.
 func SendNow(f func() time.Time) Option {
 	return func(s *SenderInterceptor) error {
 		s.now = f
@@ -181,10 +182,15 @@ func (s *SenderInterceptor) BindRemoteStream(
 					return err
 				}
 
+				// The chain runs when the application reads, which may be late.
+				arrival, ok := attr.GetArrivalTime()
+				if !ok {
+					arrival = s.now()
+				}
 				p := packet{
 					hdr:            header,
 					sequenceNumber: tccExt.TransportSequence,
-					arrivalTime:    s.now().Sub(s.startTime).Microseconds(),
+					arrivalTime:    arrival.Sub(s.startTime).Microseconds(),
 					ssrc:           info.SSRC,
 				}
 				select {

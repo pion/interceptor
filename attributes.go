@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"time"
 
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -17,6 +18,7 @@ type unmarshaledDataKeyType int
 const (
 	rtpHeaderKey unmarshaledDataKeyType = iota
 	rtcpPacketsKey
+	arrivalTimeKey
 )
 
 var errInvalidType = errors.New("found value of invalid type in attributes map")
@@ -129,4 +131,16 @@ func (a Attributes) GetRTCPPackets(raw []byte) ([]rtcp.Packet, error) {
 	}
 
 	return pkts, nil
+}
+
+// SetArrivalTime sets when the packet was received from the network.
+func (a Attributes) SetArrivalTime(arrival time.Time) {
+	a[arrivalTimeKey] = arrival
+}
+
+// GetArrivalTime returns the time set by SetArrivalTime, if any.
+func (a Attributes) GetArrivalTime() (time.Time, bool) {
+	arrival, ok := a[arrivalTimeKey].(time.Time)
+
+	return arrival, ok
 }

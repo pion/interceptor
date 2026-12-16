@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/pion/interceptor/internal/chainorder"
 	"github.com/pion/rtcp"
@@ -351,4 +352,16 @@ func TestNewChainHasNoRecoveryEntry(t *testing.T) {
 	nested := NewChain([]Interceptor{inner, observe("receiver-report")})
 	_, ok = nested.BindRemoteStream(&StreamInfo{SSRC: 1}, deliver).(RTPRecoveryProcessor)
 	assert.False(t, ok)
+}
+
+func TestAttributesArrivalTime(t *testing.T) {
+	attributes := Attributes{}
+	_, ok := attributes.GetArrivalTime()
+	assert.False(t, ok)
+
+	arrival := time.Date(2026, time.December, 14, 23, 0, 0, 0, time.UTC)
+	attributes.SetArrivalTime(arrival)
+	got, ok := attributes.GetArrivalTime()
+	assert.True(t, ok)
+	assert.Equal(t, arrival, got)
 }
