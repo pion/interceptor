@@ -6,6 +6,7 @@
 package flexfec
 
 import (
+	"crypto/subtle"
 	"encoding/binary"
 	"sync"
 
@@ -81,20 +82,26 @@ func (flex *FlexEncoder03) EncodeFec(mediaPackets []rtp.Packet, numFecPackets ui
 		return nil
 	}
 
+	bufferFromPool := bufferPool.Get().(*[]byte) //nolint:forcetypeassert
+	tmpMediaPacketBuf := *bufferFromPool
+
 	// Generate FEC payloads
 	fecPackets := make([]rtp.Packet, 0, numFecPackets)
 	for fecPacketIndex := range numFecPackets {
-		fecPacket, ok := flex.encodeFlexFecPacket(fecPacketIndex, mediaPackets[0].SequenceNumber)
+		fecPacket, ok := flex.encodeFlexFecPacket(fecPacketIndex, mediaPackets[0].SequenceNumber, &tmpMediaPacketBuf)
 		if ok {
 			fecPackets = append(fecPackets, fecPacket)
 		}
 	}
 
+	*bufferFromPool = tmpMediaPacketBuf
+	bufferPool.Put(bufferFromPool)
+
 	return fecPackets
 }
 
 //nolint:cyclop
-func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseSn uint16) (rtp.Packet, bool) {
+func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseSn uint16, scratchBuf *[]byte) (rtp.Packet, bool) {
 	mediaPackets := flex.coverage.GetCoveredBy(fecPacketIndex)
 	mask1 := flex.coverage.ExtractMask1(fecPacketIndex)
 	optionalMask2 := flex.coverage.ExtractMask2(fecPacketIndex)
@@ -150,9 +157,7 @@ func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseS
 	flexFecHeader := flexFecPayload[:headerSize]
 	flexFecRepairPayload := flexFecPayload[headerSize : headerSize+maxPayloadSize]
 
-	bufferFromPool := bufferPool.Get().(*[]byte) //nolint:forcetypeassert
-	defer bufferPool.Put(bufferFromPool)
-	tmpMediaPacketBuf := *bufferFromPool
+	tmpMediaPacketBuf := *scratchBuf
 
 	for mediaPackets.HasNext() {
 		mediaPacket := mediaPackets.Next()
@@ -160,6 +165,7 @@ func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseS
 		if packetSize > len(tmpMediaPacketBuf) {
 			// Packet is too large for our fixed buffer, fallback to dynamic allocation
 			tmpMediaPacketBuf = make([]byte, packetSize)
+			*scratchBuf = tmpMediaPacketBuf
 		}
 
 		n, err := mediaPacket.MarshalTo(tmpMediaPacketBuf[:packetSize])
@@ -186,9 +192,8 @@ func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseS
 		flexFecHeader[7] ^= tmpMediaPacketBuf[7]
 
 		// Process FlexFEC Repair Payload (bytes after RTP header)
-		for byteIndex := 0; byteIndex < packetSize-BaseRTPHeaderSize; byteIndex++ {
-			flexFecRepairPayload[byteIndex] ^= tmpMediaPacketBuf[byteIndex+BaseRTPHeaderSize]
-		}
+		payloadLen := packetSize - BaseRTPHeaderSize
+		subtle.XORBytes(flexFecRepairPayload[:payloadLen], flexFecRepairPayload[:payloadLen], tmpMediaPacketBuf[BaseRTPHeaderSize:packetSize])
 	}
 
 	// Write the SSRC count
@@ -231,7 +236,6 @@ func (flex *FlexEncoder03) encodeFlexFecPacket(fecPacketIndex uint32, mediaBaseS
 			SequenceNumber: flex.fecBaseSn,
 			Timestamp:      54243243,
 			SSRC:           flex.ssrc,
-			CSRC:           []uint32{},
 		},
 		Payload: flexFecPayload,
 	}

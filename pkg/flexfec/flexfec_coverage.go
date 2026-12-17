@@ -26,6 +26,8 @@ type ProtectionCoverage struct {
 	numFecPackets   uint32
 	numMediaPackets uint32
 	mediaPackets    []rtp.Packet
+	coverageBuf     [MaxMediaPackets]uint32
+	iterator        util.MediaPacketIterator
 }
 
 // NewCoverage returns a new ProtectionCoverage object. numFecPackets represents the number of
@@ -106,14 +108,14 @@ func (p *ProtectionCoverage) resetCoverage() {
 
 // GetCoveredBy returns an iterator over RTP packets that are protected by the specified Fec packet index.
 func (p *ProtectionCoverage) GetCoveredBy(fecPacketIndex uint32) *util.MediaPacketIterator {
-	coverage := make([]uint32, 0, p.numMediaPackets)
+	coverage := p.coverageBuf[:0]
 	for mediaPacketIndex := uint32(0); mediaPacketIndex < p.numMediaPackets; mediaPacketIndex++ {
 		if p.packetMasks[fecPacketIndex].GetBit(mediaPacketIndex) == 1 {
 			coverage = append(coverage, mediaPacketIndex)
 		}
 	}
 
-	return util.NewMediaPacketIterator(p.mediaPackets, coverage)
+	return p.iterator.ResetWith(p.mediaPackets, coverage)
 }
 
 // ExtractMask1 returns the first section of the bitmask as defined by the FEC header.
