@@ -16,10 +16,7 @@ import (
 	"github.com/pion/rtp"
 )
 
-var (
-	errPacerClosed   = errors.New("pacer closed")
-	errPacerOverflow = errors.New("pacer queue overflow")
-)
+var errPacerClosed = errors.New("pacer closed")
 
 type pacerFactory func(initialRate, burst int) pacer
 
@@ -110,9 +107,8 @@ func (f *InterceptorFactory) NewInterceptor(id string) (interceptor.Interceptor,
 	defer f.lock.Unlock()
 
 	interceptor := &Interceptor{
-		NoOp:      interceptor.NoOp{},
-		interval:  5 * time.Millisecond,
-		queueSize: 1_000_000,
+		NoOp:     interceptor.NoOp{},
+		interval: 5 * time.Millisecond,
 		pacerFactory: func(initialRate, burst int) pacer {
 			return newRateLimitPacer(initialRate, burst)
 		},
@@ -139,7 +135,6 @@ func (f *InterceptorFactory) NewInterceptor(id string) (interceptor.Interceptor,
 		interceptor.rate,
 		burst(interceptor.rate, interceptor.interval, 8*interceptor.mtu),
 	)
-	interceptor.queue = make(chan packet, interceptor.queueSize)
 
 	f.interceptors[id] = interceptor
 
@@ -161,12 +156,11 @@ type Interceptor struct {
 
 	// config
 	interval     time.Duration
-	queueSize    int
 	pacerFactory pacerFactory
 
 	// limiter and queue
 	limit     pacer
-	queue     chan packet
+	queue     []packet
 	queueLock sync.Mutex
 
 	rateLock sync.Mutex
@@ -236,19 +230,15 @@ func (i *Interceptor) BindLocalStream(
 		copy(pay, payload)
 		attr := maps.Clone(attributes)
 		resend.Retain()
-		select {
-		case i.queue <- packet{
+		pkt := packet{
 			writer:     writer,
 			header:     &hdr,
 			payload:    pay,
 			attributes: attr,
 			resend:     resend,
-		}:
-		default:
-			resend.Release(false)
-
-			return 0, errPacerOverflow
 		}
+		i.growMTU(pkt.len())
+		i.queue = append(i.queue, pkt)
 
 		return header.MarshalSize() + len(payload) + int(header.PaddingSize), nil
 	})
@@ -261,7 +251,6 @@ func (i *Interceptor) Close() error {
 	case <-i.closed:
 	default:
 		close(i.closed)
-		close(i.queue)
 		i.onClose(i.id)
 	}
 	i.queueLock.Unlock()
@@ -273,40 +262,52 @@ func (i *Interceptor) Close() error {
 func (i *Interceptor) loop() {
 	ticker := time.NewTicker(i.interval)
 	defer ticker.Stop()
-	queue := make([]packet, 0)
-	defer func() { i.releaseQueue(queue) }()
+	defer i.releaseQueue()
 	for {
 		select {
 		case now := <-ticker.C:
-			for len(queue) > 0 && i.limit.Budget(now) >= 8*float64(queue[0].len()) {
-				next := queue[0]
-				i.limit.AllowN(now, 8*next.len())
+			for {
+				next, ok := i.dequeue(now)
+				if !ok {
+					break
+				}
 				_, err := next.writer.Write(next.header, next.payload, next.attributes)
 				if err != nil {
 					i.log.Warnf("error on writing RTP packet: %v", err)
 				}
-				queue[0], queue = packet{}, queue[1:]
 				next.resend.Release(err == nil)
 			}
-		case pkt, ok := <-i.queue:
-			if !ok {
-				return
-			}
-			i.growMTU(pkt.len())
-			queue = append(queue, pkt)
 		case <-i.closed:
 			return
 		}
 	}
 }
 
-func (i *Interceptor) releaseQueue(queue []packet) {
-	for _, pkt := range queue {
+// dequeue removes and returns the next packet if the budget covers it. The
+// packet is written without holding queueLock, so that a slow writer doesn't
+// block the streams adding packets.
+func (i *Interceptor) dequeue(now time.Time) (packet, bool) {
+	i.queueLock.Lock()
+	defer i.queueLock.Unlock()
+
+	if len(i.queue) == 0 || i.limit.Budget(now) < 8*float64(i.queue[0].len()) {
+		return packet{}, false
+	}
+	next := i.queue[0]
+	i.limit.AllowN(now, 8*next.len())
+	i.queue[0], i.queue = packet{}, i.queue[1:]
+
+	return next, true
+}
+
+func (i *Interceptor) releaseQueue() {
+	i.queueLock.Lock()
+	defer i.queueLock.Unlock()
+
+	for _, pkt := range i.queue {
 		pkt.resend.Release(false)
 	}
-	for pkt := range i.queue {
-		pkt.resend.Release(false)
-	}
+	i.queue = nil
 }
 
 type packet struct {
