@@ -246,20 +246,19 @@ func (n *ResponderInterceptor) resendPackets(nack *rtcp.TransportLayerNack, targ
 }
 
 func (n *ResponderInterceptor) resendPacket(stream *localStream, packet *rtpbuffer.RetainablePacket) {
-	header := packet.Header()
+	// Downstream writers may update extensions for this transmission.
+	header := packet.Header().Clone()
 	if stream.rtxSequencer != nil && header.SSRC == stream.rtxSSRC {
 		// SRTP derives the rollover counter from the sequence numbers it encrypts,
 		// so number each RTX packet as it is sent, not when it was stored.
-		rtxHeader := header.Clone()
-		rtxHeader.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
-		header = &rtxHeader
+		header.SequenceNumber = stream.rtxSequencer.NextSequenceNumber()
 	}
 	resend := rtpbuffer.NewResend(func(sent bool) {
 		packet.EndResend(n.now(), sent)
 		packet.Release()
 	})
 	attributes := interceptor.Attributes{rtpbuffer.ResendKey{}: resend}
-	_, err := stream.rtpWriter.Write(header, packet.Payload(), attributes)
+	_, err := stream.rtpWriter.Write(&header, packet.Payload(), attributes)
 	if err != nil {
 		n.log.Warnf("failed resending nacked packet: %+v", err)
 	}
