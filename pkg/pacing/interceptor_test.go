@@ -292,3 +292,63 @@ loop:
 	assert.Positive(t, written)
 	assert.LessOrEqual(t, written, 6)
 }
+
+// Packets must be accepted while the writer is blocked, and sent in order
+// once it continues.
+func TestSlowWriterDoesNotBlockQueue(t *testing.T) {
+	const packets = 1000
+
+	pacer, err := NewInterceptor(
+		InitialRate(1_000_000_000),
+		Interval(time.Millisecond),
+	).NewInterceptor("")
+	assert.NoError(t, err)
+
+	blocked := make(chan struct{})
+	unblock := make(chan struct{})
+	written := make(chan uint16, packets)
+	var once sync.Once
+	writer := pacer.BindLocalStream(&interceptor.StreamInfo{}, interceptor.RTPWriterFunc(
+		func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
+			once.Do(func() {
+				close(blocked)
+				<-unblock
+			})
+			written <- header.SequenceNumber
+
+			return len(payload), nil
+		},
+	))
+
+	queued := make(chan struct{})
+	go func() {
+		defer close(queued)
+		for seq := range packets {
+			_, werr := writer.Write(&rtp.Header{SequenceNumber: uint16(seq)}, make([]byte, 1200), nil) //nolint:gosec
+			assert.NoError(t, werr)
+			if seq == 0 {
+				<-blocked
+			}
+		}
+	}()
+
+	select {
+	case <-queued:
+	case <-time.After(5 * time.Second):
+		assert.Fail(t, "adding packets blocked on the writer")
+	}
+	close(unblock)
+
+	for seq := range packets {
+		select {
+		case got := <-written:
+			assert.Equal(t, uint16(seq), got) //nolint:gosec
+		case <-time.After(5 * time.Second):
+			assert.FailNow(t, "packet not written")
+		}
+	}
+
+	assert.NoError(t, pacer.Close())
+	_, err = writer.Write(&rtp.Header{}, nil, nil)
+	assert.ErrorIs(t, err, errPacerClosed)
+}
