@@ -23,6 +23,15 @@ func NewMediaPacketIterator(mediaPackets []rtp.Packet, coveredIndices []uint32) 
 	}
 }
 
+// ResetWith reconfigures the iterator for a new batch without allocating.
+func (m *MediaPacketIterator) ResetWith(mediaPackets []rtp.Packet, coveredIndices []uint32) *MediaPacketIterator {
+	m.mediaPackets = mediaPackets
+	m.coveredIndices = coveredIndices
+	m.nextIndex = 0
+
+	return m
+}
+
 // Reset sets the starting iterating index back to 0.
 func (m *MediaPacketIterator) Reset() *MediaPacketIterator {
 	m.nextIndex = 0
@@ -38,13 +47,13 @@ func (m *MediaPacketIterator) HasNext() bool {
 
 // Next returns the next media packet to iterate through.
 func (m *MediaPacketIterator) Next() *rtp.Packet {
-	if m.nextIndex == len(m.coveredIndices) {
+	if m.nextIndex >= len(m.coveredIndices) {
 		return nil
 	}
-	packet := m.mediaPackets[m.coveredIndices[m.nextIndex]]
+	idx := m.coveredIndices[m.nextIndex]
 	m.nextIndex++
 
-	return &packet
+	return &m.mediaPackets[idx]
 }
 
 // First returns the first media packet to iterate through.
