@@ -978,11 +978,16 @@ func TestFeedbackAdapterTWCC(t *testing.T) {
 	t.Run("skipsPacketsEvictedFromHistory", func(t *testing.T) {
 		t0 := time.Time{}
 		adapter := NewFeedbackAdapter()
+		// Packet 0 was sent more than the history's window before the others.
 		for i := range uint16(251) {
 			pkt := getPacketWithTransportCCExt(t, i)
+			sent := t0
+			if i > 0 {
+				sent = t0.Add(feedbackHistoryWindow + time.Millisecond)
+			}
 			assert.NoError(
 				t,
-				adapter.OnSent(t0, &pkt.Header, 1200, interceptor.Attributes{TwccExtensionAttributesKey: hdrExtID}),
+				adapter.OnSent(sent, &pkt.Header, 1200, interceptor.Attributes{TwccExtensionAttributesKey: hdrExtID}),
 			)
 		}
 
