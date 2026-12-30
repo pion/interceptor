@@ -326,6 +326,75 @@ func TestResponderInterceptor_RFC4588(t *testing.T) {
 	}
 }
 
+func TestResponderInterceptor_RFC4588PayloadTypePerCodec(t *testing.T) {
+	f, err := NewResponderInterceptor()
+	require.NoError(t, err)
+
+	i, err := f.NewInterceptor("")
+	require.NoError(t, err)
+
+	// Bound with codec 96 (RTX 97); the sender later switches to codec 102 (RTX 103).
+	// Payload type 100 is not in the map: it has no RTX, so it is resent unchanged on SSRC 1.
+	stream := test.NewMockStream(&interceptor.StreamInfo{
+		SSRC:                       1,
+		SSRCRetransmission:         2,
+		PayloadType:                96,
+		PayloadTypeRetransmission:  97,
+		RetransmissionPayloadTypes: map[uint8]uint8{96: 97, 102: 103},
+		RTCPFeedback:               []interceptor.RTCPFeedback{{Type: "nack"}},
+	}, i)
+	defer func() {
+		require.NoError(t, stream.Close())
+	}()
+
+	sent := []struct {
+		seqNum                      uint16
+		payloadType, rtxPayloadType uint8
+	}{
+		{seqNum: 10, payloadType: 96, rtxPayloadType: 97},
+		{seqNum: 11, payloadType: 102, rtxPayloadType: 103},
+		{seqNum: 12, payloadType: 100, rtxPayloadType: 0},
+	}
+	for _, pkt := range sent {
+		require.NoError(t, stream.WriteRTP(&rtp.Packet{Header: rtp.Header{
+			SequenceNumber: pkt.seqNum, SSRC: 1, PayloadType: pkt.payloadType,
+		}}))
+
+		select {
+		case p := <-stream.WrittenRTP():
+			require.Equal(t, pkt.payloadType, p.PayloadType)
+		case <-time.After(10 * time.Millisecond):
+			assert.Fail(t, "written rtp packet not found")
+		}
+	}
+
+	stream.ReceiveRTCP([]rtcp.Packet{
+		&rtcp.TransportLayerNack{
+			MediaSSRC:  1,
+			SenderSSRC: 2,
+			Nacks:      []rtcp.NackPair{{PacketID: 10, LostPackets: 0b11}}, // 10, 11, 12
+		},
+	})
+
+	for _, pkt := range sent {
+		select {
+		case p := <-stream.WrittenRTP():
+			if pkt.rtxPayloadType == 0 {
+				require.Equal(t, uint32(1), p.SSRC)
+				require.Equal(t, pkt.seqNum, p.SequenceNumber)
+				require.Equal(t, pkt.payloadType, p.PayloadType)
+
+				continue
+			}
+			require.Equal(t, uint32(2), p.SSRC)
+			require.Equal(t, pkt.seqNum, binary.BigEndian.Uint16(p.Payload))
+			require.Equal(t, pkt.rtxPayloadType, p.PayloadType)
+		case <-time.After(10 * time.Millisecond):
+			assert.Fail(t, "written rtp packet not found")
+		}
+	}
+}
+
 //nolint:cyclop
 func TestResponderInterceptor_BypassUnknownSSRCs(t *testing.T) {
 	f, err := NewResponderInterceptor(
@@ -804,4 +873,41 @@ func TestResponderInterceptor_RTXDisableCopy(t *testing.T) {
 	assert.Equal(t, uint32(1), resent()[0].SSRC)
 	assert.Equal(t, uint16(5), resent()[0].SequenceNumber)
 	assert.Equal(t, []byte{1, 2}, resent()[0].Payload)
+}
+
+// A stream bound while its codec has no RTX can later send a codec that has one,
+// so RTX sequence numbers must also be drawn per retransmission when only the
+// RetransmissionPayloadTypes map gives an RTX payload type.
+func TestResponderInterceptor_RTXSequenceNumberFromPayloadTypeMap(t *testing.T) {
+	responder, now := newTestResponder(t)
+	info := rtxStreamInfo(1, 2)
+	info.PayloadTypeRetransmission = 0
+	info.RetransmissionPayloadTypes = map[uint8]uint8{96: 97}
+	write, resent := bindResends(t, responder, info)
+
+	write(5)
+	write(9)
+	nackSeq(responder, 1, 5)
+	nackSeq(responder, 1, 9)
+	*now = now.Add(time.Second)
+	nackSeq(responder, 1, 5)
+
+	packets := resent()
+	require.Len(t, packets, 3)
+	for i, packet := range packets {
+		assert.Equal(t, uint32(2), packet.SSRC)
+		assert.Equal(t, uint8(97), packet.PayloadType)
+		assert.Equal(t, packets[0].SequenceNumber+uint16(i), packet.SequenceNumber) //nolint:gosec // i < 3
+	}
+	assert.Equal(t, []byte{0, 5, 1, 2}, packets[0].Payload)
+	assert.Equal(t, []byte{0, 9, 1, 2}, packets[1].Payload)
+	assert.Equal(t, []byte{0, 5, 1, 2}, packets[2].Payload)
+}
+
+func TestHasRTXPayloadType(t *testing.T) {
+	assert.False(t, hasRTXPayloadType(0, nil))
+	assert.True(t, hasRTXPayloadType(97, nil))
+	assert.False(t, hasRTXPayloadType(97, map[uint8]uint8{}), "the map overrides PayloadTypeRetransmission")
+	assert.False(t, hasRTXPayloadType(97, map[uint8]uint8{96: 0}))
+	assert.True(t, hasRTXPayloadType(0, map[uint8]uint8{96: 0, 102: 103}))
 }
