@@ -100,6 +100,9 @@ func TestReceivedBuffer(t *testing.T) {
 			add(333)
 			assertGet(333)
 			assertNOTGet(all(0, 332)...)
+			// Packet 78 is outside the window and shares a slot with missing packet 206.
+			add(78)
+			assertNOTGet(206)
 			assertMissing(0, all(206, 332))  // all 127 elements missing before 333
 			assertMissing(10, all(206, 323)) // skip last 10 packets (324-333) from check
 			assertLastConsecutive(205)       // lastConsecutive is still out of the buffer
