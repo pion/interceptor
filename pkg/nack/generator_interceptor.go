@@ -27,7 +27,7 @@ func (g *GeneratorInterceptorFactory) NewInterceptor(_ string) (interceptor.Inte
 		size:              512,
 		skipLastN:         0,
 		maxNacksPerPacket: 0,
-		interval:          time.Millisecond * 100,
+		interval:          time.Millisecond * 15,
 		receiveLogs:       map[uint32]*receiveLog{},
 		nackCountLogs:     map[uint32]map[uint16]uint16{},
 		close:             make(chan struct{}),

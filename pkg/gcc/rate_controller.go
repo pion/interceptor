@@ -31,6 +31,7 @@ type rateController struct {
 	latestRTT          time.Duration
 	latestReceivedRate int
 	latestDecreaseRate *exponentialMovingAverage
+	lastDecreaseTime   time.Time
 }
 
 type exponentialMovingAverage struct {
@@ -137,7 +138,11 @@ func (c *rateController) onDelayStats(ds DelayStats) {
 }
 
 func (c *rateController) increase(now time.Time) int {
-	if c.latestDecreaseRate.average > 0 &&
+	sinceDecrease := now.Sub(c.lastDecreaseTime)
+	if c.lastDecreaseTime.IsZero() {
+		sinceDecrease = 10 * time.Second
+	}
+	if sinceDecrease <= 3*time.Second && c.latestDecreaseRate.average > 0 &&
 		float64(c.latestReceivedRate) > c.latestDecreaseRate.average-3*c.latestDecreaseRate.stdDeviation &&
 		float64(c.latestReceivedRate) < c.latestDecreaseRate.average+3*c.latestDecreaseRate.stdDeviation {
 		bitsPerFrame := float64(c.target) / 30.0
@@ -151,15 +156,22 @@ func (c *rateController) increase(now time.Time) int {
 
 		return int(math.Min(float64(c.target+increase), 1.5*float64(c.latestReceivedRate)))
 	}
-	eta := math.Pow(1.08, math.Min(float64(now.Sub(c.lastUpdate).Milliseconds())/1000, 1.0))
+	growth := 1.08
+	if !c.lastDecreaseTime.IsZero() && sinceDecrease > 2*time.Second {
+		growth = 1.15
+	}
+	eta := math.Pow(growth, math.Min(float64(now.Sub(c.lastUpdate).Milliseconds())/1000, 1.0))
 	c.lastUpdate = now
 
 	rate := int(eta * float64(c.target))
 
-	// maximum increase to 1.5 * received rate
-	received := int(1.5 * float64(c.latestReceivedRate))
-	if rate > received && received > c.target {
-		return received
+	// Only apply the 1.5x received cap right after congestion; otherwise allow probing
+	// past an application-limited media rate.
+	if sinceDecrease <= 2*time.Second {
+		received := int(1.5 * float64(c.latestReceivedRate))
+		if rate > received && received > c.target {
+			return received
+		}
 	}
 
 	if rate < c.target {
@@ -172,7 +184,9 @@ func (c *rateController) increase(now time.Time) int {
 func (c *rateController) decrease() int {
 	target := int(beta * float64(c.latestReceivedRate))
 	c.latestDecreaseRate.update(float64(c.latestReceivedRate))
-	c.lastUpdate = c.now()
+	now := c.now()
+	c.lastUpdate = now
+	c.lastDecreaseTime = now
 
 	return target
 }
